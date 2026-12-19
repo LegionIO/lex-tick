@@ -2,6 +2,9 @@
 
 ## [0.1.21] - 2026-12-18
 ### Changed
+- Configure retained mode changes with `extensions.tick.mode_history_limit`, defaulting to 50 entries. Remove unused per-phase allocations and the unused emergency latency estimate.
+- Read live mode timeouts, dream idle and backoff windows, salience threshold and per-mode tick budgets from `extensions.tick`. Validate one snapshot before changing state and retain the existing mode budgets as hard ceilings.
+- Configure the initial jitter ratio and cap under `extensions.tick`. Preserve the running agent's `gaia.heartbeat_interval` override, deterministic startup offset and 900-second ceiling.
 - Keep cadence and cancellation on the heartbeat actor. Exclude only the heartbeat from route generation.
 - Return invalid modes as validation failures. Report the original execution exception with its tick and mode, then propagate it after dream cleanup.
 - Use one heartbeat actor and submit due goal steps to Executive through the host dispatcher and Ingress.

@@ -5,6 +5,12 @@ require 'legion/extensions/tick/client'
 RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator do
   let(:client) { Legion::Extensions::Tick::Client.new }
 
+  def advance_clock_by(seconds:, **)
+    clock = 0.0
+    allow(Process).to receive(:clock_gettime).and_call_original
+    allow(Process).to receive(:clock_gettime).with(Process::CLOCK_MONOTONIC) { clock += seconds }
+  end
+
   describe '.remote_invocable?' do
     it 'returns false to prevent remote dispatch' do
       expect(described_class.remote_invocable?).to be false
@@ -108,7 +114,7 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator do
     end
 
     it 'honors the full-active budget even on the first direct turn' do
-      allow(Legion::Extensions::Tick::Helpers::Constants).to receive(:tick_budget).with(mode: :full_active).and_return(0.0)
+      advance_clock_by(seconds: 6.0)
 
       result = client.execute_tick(signals: [{ source_type: :human_direct, value: 'hello' }])
 
@@ -166,8 +172,7 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator do
     end
 
     it 'backs off to dormant when the dream tick budget is exhausted before all phases run' do
-      allow(Legion::Extensions::Tick::Helpers::Constants).to receive(:tick_budget).and_call_original
-      allow(Legion::Extensions::Tick::Helpers::Constants).to receive(:tick_budget).with(mode: :dormant_active).and_return(0.0)
+      advance_clock_by(seconds: 6.0)
 
       client.set_mode(mode: :dormant_active)
       result = client.execute_tick
@@ -232,6 +237,111 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator do
       result = client.execute_tick(phase_handlers: { memory_consolidation: handler })
       expect(result[:elapsed]).to be >= 0
       expect(result[:elapsed]).to be < 1.0
+    end
+  end
+
+  describe 'live operating settings' do
+    let(:policy) { {} }
+
+    around do |example|
+      previous = Legion::Settings[:extensions][:tick]
+      Legion::Settings[:extensions][:tick] = policy
+      example.run
+    ensure
+      Legion::Settings[:extensions][:tick] = previous
+    end
+
+    it 'uses one settings snapshot for signal tracking, promotion and the tick budget' do
+      policy.merge!(high_salience_threshold: 0.9, tick_budgets: { full_active: 0.1 })
+      expect(Legion::Extensions::Tick::Helpers::Timing).to receive(:current).once.and_call_original
+      advance_clock_by(seconds: 0.2)
+      result = client.execute_tick(signals: [{ salience: 0.9 }], tick_budgets: { full_active: 5.0 })
+      expect(result).to include(mode: :full_active, phases_executed: [])
+      expect(result[:phases_skipped]).to eq(Legion::Extensions::Tick::Helpers::Constants::PHASES)
+      expect(client.tick_status[:last_high_salience_at]).to be_a(Time)
+    end
+
+    it 'honors changes to thresholds and active cooldowns between ticks on the same client' do
+      policy.merge!(high_salience_threshold: 0.95, active_timeout: 2)
+      expect(client.execute_tick(signals: [{ salience: 0.9 }])[:mode]).to eq(:sentinel)
+      expect(client.tick_status[:last_high_salience_at]).to be_nil
+      policy[:high_salience_threshold] = 0.9
+      expect(client.execute_tick(signals: [{ salience: 0.9 }])[:mode]).to eq(:full_active)
+      allow(client.send(:tick_state)).to receive(:seconds_since_high_salience).and_return(1.5)
+      expect(client.execute_tick[:mode]).to eq(:full_active)
+      policy[:active_timeout] = 1.5
+      expect(client.execute_tick[:mode]).to eq(:sentinel)
+    end
+
+    it 'promotes direct turns even at a high threshold but never promotes an empty tick' do
+      policy[:high_salience_threshold] = 0
+      expect(client.execute_tick[:mode]).to eq(:dormant)
+      policy[:high_salience_threshold] = 1
+      expect(client.execute_tick(signals: [{ source_type: :human_direct, salience: 0.0 }])[:mode]).to eq(:full_active)
+      expect(client.tick_status[:last_high_salience_at]).to be_a(Time)
+    end
+
+    it 'uses live sentinel windows and gives dormancy precedence when both thresholds have elapsed' do
+      policy.merge!(sentinel_to_dream_threshold: 8, sentinel_timeout: 12)
+      state = client.send(:tick_state)
+      allow(state).to receive(:seconds_since_signal).and_return(7.0, 8.0, 12.0)
+      client.set_mode(mode: :sentinel)
+      expect(client.evaluate_mode_transition).to include(transitioned: false)
+      expect(client.evaluate_mode_transition).to include(new_mode: :dormant_active)
+      client.set_mode(mode: :sentinel)
+      expect(client.evaluate_mode_transition).to include(new_mode: :dormant)
+    end
+
+    it 'requires both completed and deferred dreams to clear the configured backoff' do
+      policy.merge!(dream_idle_threshold: 10, dream_backoff_interval: 5)
+      state = client.send(:tick_state)
+      allow(state).to receive(:seconds_since_signal).and_return(9.0, 10.0)
+      expect(client.evaluate_mode_transition).to include(transitioned: false)
+      allow(state).to receive(:seconds_since_dream_completed).and_return(4.0, 5.0)
+      allow(state).to receive(:seconds_since_dream_deferred).and_return(4.0, 5.0)
+      expect(client.evaluate_mode_transition).to include(transitioned: false)
+      expect(client.evaluate_mode_transition).to include(transitioned: false)
+      expect(client.evaluate_mode_transition).to include(new_mode: :dormant_active)
+    end
+
+    it 'uses the configured budget for every mode, including a forced dream' do
+      advance_clock_by(seconds: 0.1)
+      Legion::Extensions::Tick::Helpers::Constants::MODES.each do |mode|
+        policy[:tick_budgets] = { mode => 0.05 }
+        client.set_mode(mode: mode)
+        result = client.execute_tick
+        expect(result[:phases_executed]).to be_empty
+        expect(result[:phases_skipped]).to eq(Legion::Extensions::Tick::Helpers::Constants::MODE_PHASES.fetch(mode))
+      end
+    end
+
+    it 'rejects invalid timing before touching state or consuming the one-cycle override' do
+      client.set_mode(mode: :dormant)
+      snapshot = client.tick_status
+      policy[:active_timeout] = 0
+      expect { client.execute_tick(signals: [{ source_type: :human_direct }]) }.to raise_error(ArgumentError, /active_timeout/)
+      expect(client.tick_status).to eq(snapshot)
+      policy.clear
+      expect(client.execute_tick(signals: [{ source_type: :human_direct }])[:mode]).to eq(:dormant)
+    end
+
+    it 'keeps the same retention setting through dream cleanup even if a handler changes settings' do
+      policy[:mode_history_limit] = 2
+      client.set_mode(mode: :dormant_active)
+      handler = lambda do |**|
+        policy[:mode_history_limit] = 1
+        { status: :completed }
+      end
+      client.execute_tick(phase_handlers: { memory_audit: handler })
+      history = client.send(:tick_state).mode_history
+      expect(history.map { |entry| entry[:mode] }).to eq(%i[dormant_active dormant])
+      client.execute_tick(signals: [{ source_type: :human_direct }])
+      expect(history.map { |entry| entry[:mode] }).to eq([:full_active])
+    end
+
+    it 'retains emergency promotion without consulting the ordinary timing policy' do
+      policy[:tick_budgets] = { dormant: 99 }
+      expect(client.evaluate_mode_transition(emergency: :extinction_protocol)).to include(new_mode: :full_active, reason: :emergency)
     end
   end
 
@@ -341,7 +451,7 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator do
     end
 
     it 'honors the existing budget and reports optional work left unvisited' do
-      allow(Legion::Extensions::Tick::Helpers::Constants).to receive(:tick_budget).with(mode: :full_active).and_return(0.0)
+      advance_clock_by(seconds: 6.0)
       handlers = { metacognition: ->(**) { raise 'should be budget-skipped' } }
       result = client.execute_tick(signals: signals, phase_handlers: handlers, enabled_optional_phases: options)
 

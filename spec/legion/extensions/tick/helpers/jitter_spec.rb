@@ -27,9 +27,32 @@ RSpec.describe Legion::Extensions::Tick::Helpers::Jitter do
       expect(jitter).to be < max_jitter
     end
 
-    it 'caps jitter at MAX_JITTER_CAP (900 seconds) regardless of interval' do
+    it 'caps jitter at the original 900 seconds regardless of interval' do
       jitter = described_class.deterministic_jitter(task_name: 'large_interval_actor', interval_seconds: 100_000)
-      expect(jitter).to be < Legion::Extensions::Tick::Helpers::Jitter::MAX_JITTER_CAP
+      expect(jitter).to eq(Digest::SHA256.hexdigest('large_interval_actor').to_i(16) % 900)
+    end
+
+    it 'honors live ratio and cap overrides without changing the configured hash' do
+      config = { jitter_ratio: 0.25 }
+      allow(described_class).to receive(:settings).and_return(config)
+      digest = Digest::SHA256.hexdigest('task').to_i(16)
+      expect(described_class.deterministic_jitter(task_name: 'task', interval_seconds: 200)).to eq(digest % 50)
+      expect(config).to eq(jitter_ratio: 0.25)
+      config[:jitter_cap] = 7
+      expect(described_class.deterministic_jitter(task_name: 'task', interval_seconds: 200)).to eq(digest % 7)
+      config[:jitter_ratio] = 0
+      expect(described_class.deterministic_jitter(task_name: 'task', interval_seconds: 200)).to eq(0)
+    end
+
+    it 'rejects unsafe caps and ratios' do
+      { jitter_ratio: [nil, false, '0.3', -0.1, 1.1, Float::NAN, Float::INFINITY],
+        jitter_cap:   [nil, 0, -1, 2.25, 901, '1', Float::INFINITY] }.each do |key, values|
+        values.each do |value|
+          allow(described_class).to receive(:settings).and_return({ key => value })
+          expect { described_class.deterministic_jitter(task_name: 'task', interval_seconds: 60) }
+            .to raise_error(ArgumentError, /#{key}/)
+        end
+      end
     end
 
     it 'returns 0 for very small intervals where 10% rounds to < 1 second' do

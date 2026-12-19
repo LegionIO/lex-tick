@@ -62,6 +62,7 @@ RSpec.describe Legion::Extensions::Tick::Actor::Tick do
     end
 
     it 'uses the agent interval and keeps normal ticks free of Executive tasks' do
+      timer_settings[:heartbeat_interval] = 3.0
       expect(actor.time).to eq(0.125)
       expect(Legion::Dispatch).not_to receive(:submit)
       expect(Legion::Gaia).to receive(:heartbeat).with(no_args).once
@@ -151,6 +152,17 @@ RSpec.describe Legion::Extensions::Tick::Actor::Tick do
     timer_settings[:heartbeat_interval] = 60
     expect(actor).to be_enabled
     expect(actor.schedule).to eq(interval: 60, delay: 5)
+  end
+
+  it 'uses the configured deterministic offset when Every initializes' do
+    timer_settings.merge!(heartbeat_interval: 90, jitter_ratio: 0.4, jitter_cap: 11)
+    expected = Digest::SHA256.hexdigest(described_class.name).to_i(16) % 11
+    expect(actor.schedule).to eq(interval: 90, delay: expected)
+  end
+
+  it 'rejects an invalid jitter setting before starting the host timer' do
+    timer_settings[:jitter_cap] = -1
+    expect { described_class.new }.to raise_error(ArgumentError, /jitter_cap/)
   end
 
   it 'starts immediately when the jitter offset is zero' do

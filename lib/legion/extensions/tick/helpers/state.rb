@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'legion/extensions/tick/helpers/timing'
+
 module Legion
   module Extensions
     module Tick
@@ -21,10 +23,14 @@ module Legion
           end
 
           def record_signal(salience: 0.0, source_type: nil, **)
-            @last_signal_at = Time.now.utc
-            return unless salience >= Legion::Extensions::Tick::Helpers::Constants::HIGH_SALIENCE_THRESHOLD || source_type == :human_direct
+            threshold = Legion::Extensions::Tick::Helpers::Timing.current[:high_salience_threshold]
+            record_activity(high_salience: source_type == :human_direct || salience >= threshold)
+          end
 
-            @last_high_salience_at = Time.now.utc
+          # The orchestrator classifies the batch once under the tick's policy.
+          def record_activity(high_salience:, **)
+            @last_signal_at = Time.now.utc
+            @last_high_salience_at = @last_signal_at if high_salience
           end
 
           def record_phase(phase:, result:, **)
@@ -38,12 +44,14 @@ module Legion
             @current_phase = nil
           end
 
-          def transition_to(new_mode:, **)
+          def transition_to(new_mode:, timing: nil, **)
             return if new_mode == @mode
 
+            limit = Legion::Extensions::Tick::Helpers::Timing.mode_history_limit(timing: timing)
             @mode = new_mode
             @mode_history << { mode: new_mode, at: Time.now.utc }
-            @mode_history.shift if @mode_history.size > 50
+            excess = @mode_history.size - limit
+            @mode_history.shift(excess) if excess.positive?
           end
 
           def record_dream_completed(**)

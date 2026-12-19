@@ -23,6 +23,12 @@ module Legion
                        end
             seconds = Float(interval, exception: false)
             @interval = seconds&.finite? && seconds.positive? ? seconds : Legion::Extensions::Tick.default_settings[:heartbeat_interval]
+            # Validate the initial offset before Every creates its timer.
+            @delay = if Legion::Extensions::Tick::Helpers::Jitter.jitter_enabled?
+                       Legion::Extensions::Tick::Helpers::Jitter.deterministic_jitter(task_name: self.class.name, interval_seconds: @interval)
+                     else
+                       0
+                     end
             @active = true
             super
           end
@@ -50,9 +56,7 @@ module Legion
 
           # Every owns the initial delay and cancellation. Never sleep in boot.
           def delay(**)
-            return 0 unless Legion::Extensions::Tick::Helpers::Jitter.jitter_enabled?
-
-            Legion::Extensions::Tick::Helpers::Jitter.deterministic_jitter(task_name: self.class.name, interval_seconds: time)
+            @delay
           end
         end
       end

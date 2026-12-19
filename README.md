@@ -24,13 +24,58 @@ the tick number and mode, then propagate with their original backtrace.
 
 ### Timer settings
 
-Intervals use seconds. Reload the host to apply a new cadence.
+Intervals use seconds. The actor reads cadence and initial jitter at startup.
+Reload the host to apply new timer settings. When GAIA is running as an agent,
+its interval takes precedence over the standalone setting.
 
 | Setting | Default | Effect |
 | --- | ---: | --- |
 | `gaia.heartbeat_interval` | 1 | Cadence of a running agent. |
 | `extensions.tick.heartbeat_interval` | 1 | Standalone cadence. |
 | `extensions.tick.jitter_enabled` | true | Allow a deterministic initial heartbeat delay. |
+| `extensions.tick.jitter_ratio` | 0.1 | Fraction of the interval used to bound the initial delay, from 0 to 1. |
+| `extensions.tick.jitter_cap` | 900 | Maximum delay window, an integer from 1 to 900 seconds. |
+
+Tick computes a stable whole-second offset below the smaller of the fractional
+window and the cap. A window under one second gives zero delay. An invalid
+interval or enable flag retains the existing default. An invalid jitter ratio
+or cap raises `ArgumentError` before the timer starts when jitter is enabled.
+
+### Live operating settings
+
+Set any subset of the following keys under `extensions.tick`. Each automatic
+tick takes a single validated snapshot before updating its counter or timestamps.
+Changes apply on the next tick, including for an existing standalone client.
+Direct calls to `evaluate_mode_transition` also use the current settings. Emergency
+promotion bypasses the ordinary timing policy.
+
+| Key | Default | Meaning |
+| --- | ---: | --- |
+| `active_timeout` | 300 | Seconds without a direct or high-salience signal before leaving full activity. |
+| `sentinel_timeout` | 3600 | Seconds idle before a sentinel becomes dormant. This takes priority over dreaming. |
+| `sentinel_to_dream_threshold` | 600 | Seconds idle before a sentinel can dream. |
+| `dream_idle_threshold` | 1800 | Seconds idle before a dormant agent can dream. |
+| `dream_backoff_interval` | 1800 | Seconds to wait after both a completed dream and a deferred dream. |
+| `high_salience_threshold` | 0.7 | Minimum salience for immediate activation, from 0 to 1. A direct human turn always qualifies. |
+| `mode_history_limit` | 50 | Positive integer count of recent mode entries to retain. Lowering the limit trims excess entries on the next mode change. |
+
+The five time windows require positive finite numbers. The salience threshold
+must be finite. Use `extensions.tick.tick_budgets` to reduce the time available
+to individual modes. The following defaults are also their hard ceilings.
+
+```json
+{
+  "dormant": 0.2,
+  "dormant_active": 5.0,
+  "sentinel": 0.5,
+  "full_active": 5.0
+}
+```
+
+Mode budgets require positive finite seconds. Omitted modes retain their own
+defaults. Unknown modes and invalid values raise `ArgumentError` before the tick
+starts, preserving any one-cycle override. Handler context cannot override the
+schedule or its budget.
 
 ## Operating Modes
 
@@ -43,7 +88,7 @@ The agent operates in one of four modes at any time:
 | `sentinel` | Low-activity monitoring | 5 phases | 0.5s |
 | `full_active` | Full cognitive engagement | All 16 phases | 5.0s |
 
-Signal salience and time since the last signal determine the active mode.
+Signal salience and time since the last signal determine the active mode. These examples use the defaults.
 
 - A direct human signal or a signal with salience of at least 0.7 promotes a dormant, dreaming or sentinel agent to `full_active` on that tick.
 - A quieter non-human signal wakes a dormant agent into `sentinel`.
@@ -54,26 +99,26 @@ Signal salience and time since the last signal determine the active mode.
 
 ## 16 Active Phases (full_active)
 
-1. `sensory_processing` (12% budget)
-2. `emotional_evaluation` (8%)
-3. `memory_retrieval` (12%)
-4. `knowledge_retrieval` (5%)
-5. `identity_entropy_check` (4%)
-6. `working_memory_integration` (5%)
-7. `procedural_check` (8%)
-8. `prediction_engine` (12%)
-9. `mesh_interface` (4%)
-10. `social_cognition` (4%)
-11. `theory_of_mind` (4%)
-12. `gut_instinct` (4%)
-13. `action_selection` (4%)
-14. `memory_consolidation` (4%)
-15. `homeostasis_regulation` (5%)
-16. `post_tick_reflection` (5%)
+1. `sensory_processing`
+2. `emotional_evaluation`
+3. `memory_retrieval`
+4. `knowledge_retrieval`
+5. `identity_entropy_check`
+6. `working_memory_integration`
+7. `procedural_check`
+8. `prediction_engine`
+9. `mesh_interface`
+10. `social_cognition`
+11. `theory_of_mind`
+12. `gut_instinct`
+13. `action_selection`
+14. `memory_consolidation`
+15. `homeostasis_regulation`
+16. `post_tick_reflection`
 
-Phase percentages are informational. The scheduler checks the monotonic clock
-before starting each phase. A running handler can finish even if it exceeds
-the budget. The first direct human interaction gets the 16-phase, five-second
+All phases share the mode's time budget. The scheduler checks the monotonic
+clock before starting each phase. A running handler can finish even if it exceeds
+the budget. By default, the first direct human interaction gets the 16-phase, five-second
 active schedule. Optional work shares that budget and is disabled by default.
 
 ## 10 Dream Phases (dormant_active)
@@ -196,7 +241,7 @@ The `Legion::Extensions::Tick::Helpers::State` object persists across ticks and 
 - `last_dream_completed_at` - most recent fully successful dream cycle
 - `last_dream_deferred_at` - most recent incomplete, failed, unhandled, or interrupted dream; both timestamps enforce dream backoff
 - `phase_results` - results from the current tick's phases
-- `mode_history` - last 50 mode transitions with timestamps
+- `mode_history` - timestamped mode changes and the initial mode, retaining the latest 50 entries by default
 
 ## Development
 

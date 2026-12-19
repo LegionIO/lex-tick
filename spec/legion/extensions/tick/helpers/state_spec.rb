@@ -29,6 +29,16 @@ RSpec.describe Legion::Extensions::Tick::Helpers::State do
       expect(state.last_high_salience_at).to be_nil
     end
 
+    it 'reads the same live salience threshold for callers recording individual signals' do
+      Legion::Settings.with_overlay({ extensions: { tick: { high_salience_threshold: 0.95 } } }) do
+        state.record_signal(salience: 0.9)
+        expect(state.last_high_salience_at).to be_nil
+        expect(state.last_signal_at).to be_a(Time)
+      end
+      state.record_signal(salience: 0.9)
+      expect(state.last_high_salience_at).to eq(state.last_signal_at)
+    end
+
     it 'updates last_high_salience_at for human direct signals' do
       state.record_signal(salience: 0.3, source_type: :human_direct)
       expect(state.last_high_salience_at).not_to be_nil
@@ -83,6 +93,34 @@ RSpec.describe Legion::Extensions::Tick::Helpers::State do
       state.transition_to(new_mode: :sentinel)
       state.transition_to(new_mode: :full_active)
       expect(state.mode_history.size).to eq(3) # initial + 2 transitions
+    end
+
+    it 'keeps the latest 50 entries by default and accepts a larger configured history' do
+      52.times { |index| state.transition_to(new_mode: index.even? ? :sentinel : :dormant) }
+      expect(state.mode_history.size).to eq(50)
+      Legion::Settings.with_overlay({ extensions: { tick: { mode_history_limit: 52 } } }) do
+        state.transition_to(new_mode: :sentinel)
+        state.transition_to(new_mode: :full_active)
+        expect(state.mode_history.size).to eq(52)
+      end
+    end
+
+    it 'trims all excess entries on the first transition after a limit reduction' do
+      state.transition_to(new_mode: :sentinel)
+      state.transition_to(new_mode: :full_active)
+      Legion::Settings.with_overlay({ extensions: { tick: { mode_history_limit: 1 } } }) do
+        state.transition_to(new_mode: :dormant)
+      end
+      expect(state.mode_history).to contain_exactly(include(mode: :dormant, at: be_a(Time)))
+    end
+
+    it 'rejects an invalid retention setting before changing the mode or its history' do
+      previous = state.mode_history.dup
+      Legion::Settings.with_overlay({ extensions: { tick: { mode_history_limit: false } } }) do
+        expect { state.transition_to(new_mode: :sentinel) }.to raise_error(ArgumentError, /mode_history_limit/)
+      end
+      expect(state.mode).to eq(:dormant)
+      expect(state.mode_history).to eq(previous)
     end
 
     it 'does not add duplicate entries for same mode' do
