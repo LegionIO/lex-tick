@@ -44,9 +44,9 @@ module Legion
 
           # Which phases run in each mode
           MODE_PHASES = {
-            dormant:        %i[memory_consolidation],
+            dormant:        %i[memory_consolidation].freeze,
             dormant_active: DREAM_PHASES,
-            sentinel:       %i[sensory_processing emotional_evaluation memory_retrieval prediction_engine memory_consolidation],
+            sentinel:       %i[sensory_processing emotional_evaluation memory_retrieval prediction_engine memory_consolidation].freeze,
             full_active:    PHASES
           }.freeze
 
@@ -55,7 +55,9 @@ module Legion
             global_workspace: { mode: :full_active, after: :gut_instinct, requires: %i[sensory_processing].freeze }.freeze,
             metacognition:    { mode: :full_active, after: :post_tick_reflection, requires: %i[post_tick_reflection].freeze }.freeze
           }.freeze
-          INCOMPLETE_PHASE_STATUSES = %i[error failed failure timeout no_handler skipped deferred unavailable no_result].freeze
+          INCOMPLETE_PHASE_STATUSES = %i[
+            error failed failure timeout no_handler skipped deferred unavailable no_result partial budget_skipped
+          ].freeze
 
           # Timing constants (in seconds)
           ACTIVE_TIMEOUT                = 300    # seconds without high-salience signal before demotion
@@ -97,29 +99,29 @@ module Legion
 
           module_function
 
-          def phases_for_mode(mode, enabled_optional_phases: [])
-            validate_optional_phases(enabled_optional_phases)
+          def phases_for_mode(mode:, enabled_optional_phases: [], **)
+            validate_optional_phases(phases: enabled_optional_phases)
             phases = MODE_PHASES.fetch(mode, PHASES)
             return phases if enabled_optional_phases.empty?
 
-            phases.each_with_object([]) do |phase, scheduled|
-              scheduled << phase
+            phases.each_with_object([]) do |phase, schedule|
+              schedule << phase
               OPTIONAL_PHASES.each do |optional, contract|
-                next unless enabled_optional_phases.include?(optional) && contract[:mode] == mode && contract[:after] == phase
+                next unless contract[:mode] == mode && contract[:after] == phase
 
-                scheduled << optional
+                schedule << optional if enabled_optional_phases.include?(optional)
               end
             end
           end
 
-          def validate_optional_phases(phases)
+          def validate_optional_phases(phases:, **)
             raise ArgumentError, 'enabled_optional_phases must be an Array of phase symbols' unless phases.is_a?(Array)
 
-            unsupported = phases.reject { |phase| OPTIONAL_PHASES.key?(phase) }
-            raise ArgumentError, "unsupported optional phases: #{unsupported.inspect}" unless unsupported.empty?
+            unsupported = phases - OPTIONAL_PHASES.keys
+            raise ArgumentError, 'unsupported optional phases' unless unsupported.empty?
           end
 
-          def tick_budget(mode)
+          def tick_budget(mode:, **)
             case mode
             when :dormant        then DORMANT_TICK_BUDGET
             when :dormant_active then DREAM_TICK_BUDGET

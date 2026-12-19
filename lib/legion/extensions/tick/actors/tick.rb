@@ -1,82 +1,46 @@
 # frozen_string_literal: true
 
 require 'legion/extensions/actors/every'
+require 'legion/extensions/tick'
+require 'legion/extensions/tick/helpers/timer'
 
 module Legion
   module Extensions
     module Tick
       module Actor
-        # Disabled: lex-cortex's Think actor replaces this.
-        # Cortex wires phase_handlers from all agentic extensions
-        # and calls execute_tick with real handlers instead of empty ones.
-        # To use tick standalone (without cortex), re-enable this actor.
         class Tick < Legion::Extensions::Actors::Every
-          def initialize(**opts)
-            return unless enabled?
+          include Legion::Extensions::Tick::Helpers::Timer
 
-            apply_initial_jitter
+          run_now true
+          check_subtask false
+          remote_invocable false
+
+          def initialize(**)
+            return unless timer_allowed?
+
+            interval = if Legion::Extensions::Tick::Helpers::Timer.agent?
+                         Legion::Gaia.settings[:heartbeat_interval]
+                       else
+                         settings[:heartbeat_interval]
+                       end
+            @interval = positive_interval(key: :heartbeat_interval, value: interval)
+            @active = true
             super
           end
 
-          def runner_class
-            return Legion::Gaia if gaia_heartbeat_available?
-
-            Legion::Extensions::Tick::Runners::Orchestrator
+          def function(**)
+            :heartbeat
           end
 
-          def runner_function
-            return 'heartbeat' if gaia_heartbeat_available?
-
-            'execute_tick'
+          def time(**)
+            @interval
           end
 
-          def enabled? # rubocop:disable Legion/Extension/ActorEnabledSideEffects
-            !Legion::Extensions.const_defined?(:Cortex, false)
-          end
+          # Every owns the initial delay and cancellation. Never sleep in boot.
+          def delay(**)
+            return 0 unless Legion::Extensions::Tick::Helpers::Jitter.jitter_enabled?
 
-          def time
-            1
-          end
-
-          def run_now?
-            true
-          end
-
-          def use_runner?
-            false
-          end
-
-          def check_subtask?
-            false
-          end
-
-          def generate_task?
-            false
-          end
-
-          def args
-            return {} if gaia_heartbeat_available?
-
-            { signals: [], phase_handlers: {} }
-          end
-
-          private
-
-          def gaia_heartbeat_available?
-            return false unless defined?(Legion::Gaia)
-            return false unless Legion::Gaia.respond_to?(:started?) && Legion::Gaia.started?
-
-            !Legion::Gaia.respond_to?(:router_mode?) || !Legion::Gaia.router_mode?
-          rescue StandardError => e
-            log.debug "gaia_heartbeat_available? check failed: #{e.message}"
-            false
-          end
-
-          def apply_initial_jitter
-            return unless Helpers::Jitter.jitter_enabled?
-
-            offset = Helpers::Jitter.deterministic_jitter(self.class.name.to_s, time)
-            sleep(offset) if offset.positive?
+            Legion::Extensions::Tick::Helpers::Jitter.deterministic_jitter(task_name: self.class.name, interval_seconds: time)
           end
         end
       end

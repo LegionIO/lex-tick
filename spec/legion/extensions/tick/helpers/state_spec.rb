@@ -42,7 +42,7 @@ RSpec.describe Legion::Extensions::Tick::Helpers::State do
     end
 
     it 'clears phase results' do
-      state.record_phase(:test, { result: true })
+      state.record_phase(phase: :test, result: { result: true })
       state.increment_tick
       expect(state.phase_results).to be_empty
     end
@@ -75,18 +75,18 @@ RSpec.describe Legion::Extensions::Tick::Helpers::State do
 
   describe '#transition_to' do
     it 'changes mode' do
-      state.transition_to(:sentinel)
+      state.transition_to(new_mode: :sentinel)
       expect(state.mode).to eq(:sentinel)
     end
 
     it 'tracks mode history' do
-      state.transition_to(:sentinel)
-      state.transition_to(:full_active)
+      state.transition_to(new_mode: :sentinel)
+      state.transition_to(new_mode: :full_active)
       expect(state.mode_history.size).to eq(3) # initial + 2 transitions
     end
 
     it 'does not add duplicate entries for same mode' do
-      state.transition_to(:dormant) # already dormant
+      state.transition_to(new_mode: :dormant) # already dormant
       expect(state.mode_history.size).to eq(1)
     end
   end

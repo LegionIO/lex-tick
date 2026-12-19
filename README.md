@@ -2,9 +2,30 @@
 
 Atomic cognitive processing cycle for brain-modeled agentic AI. Implements 16 default active phases, 4 operating modes, mode transitions, and explicitly enabled optional work.
 
-## Overview
+## Hosted heartbeat
 
-`lex-tick` schedules bounded cognitive phase handlers and returns their results. Request/event processing and extension-owned background maintenance remain outside the tick; loading a handler does not schedule it.
+Tick schedules bounded phase handlers. Registering a handler by itself does not schedule its phase.
+
+LegionIO starts one `Every` actor, `Tick::Actor::Tick`. Its matching runner executes
+`heartbeat`. A running GAIA drains input and reports whether an idle tick has due work.
+Otherwise Tick can run the standalone orchestrator. Cortex disables the timer when it owns scheduling.
+
+For a due step, Tick uses `Legion::Dispatch.submit` to call `Legion::Ingress.run` on the same node.
+The target is `Legion::Extensions::Agentic::Executive::Runners::Goals.advance`.
+The job receives the tick number, the agent start time and a preparation-only flag.
+The heartbeat returns `queued` when Dispatch accepts the submission. Executive returns the
+actual result through Runner, which owns task creation, status reporting and relationship checks.
+Ticks with no due work create no Executive job. The trigger has no HTTP route, subscription or model tool.
+
+### Timer settings
+
+Intervals use seconds. Reload the host to apply a new cadence.
+
+| Setting | Default | Effect |
+| --- | ---: | --- |
+| `gaia.heartbeat_interval` | 1 | Cadence of a running agent. |
+| `extensions.tick.heartbeat_interval` | 1 | Standalone cadence. |
+| `extensions.tick.jitter_enabled` | true | Allow a deterministic initial heartbeat delay. |
 
 ## Operating Modes
 
@@ -17,15 +38,14 @@ The agent operates in one of four modes at any time:
 | `sentinel` | Low-activity monitoring | 5 phases | 0.5s |
 | `full_active` | Full cognitive engagement | All 16 phases | 5.0s |
 
-Mode transitions are driven by signal salience thresholds and time-since-signal:
-- Low-salience non-human signal: `dormant` -> `sentinel`
-- High salience (>= 0.7) or human direct input: `dormant`, `dormant_active`, or `sentinel` -> `full_active` on that interaction
-- No high-salience or human signal for 300s: `full_active` -> `sentinel`; an empty heartbeat alone does not demote
-- No signal for 600s while sentinel and dream backoff elapsed: `sentinel` -> `dormant_active` (dream cycle)
-- No signal for 3600s while sentinel: `sentinel` -> `dormant`
-- No signal for 1800s while dormant and dream backoff elapsed: `dormant` -> `dormant_active` (dream cycle)
-- Finished or deferred dream cycle: `dormant_active` -> `dormant`, with backoff before another dream cycle
-- Emergency trigger (`:firmware_violation`, `:extinction_protocol`): immediate `full_active`
+Signal salience and time since the last signal determine the active mode.
+
+- A direct human signal or a signal with salience of at least 0.7 promotes a dormant, dreaming or sentinel agent to `full_active` on that tick.
+- A quieter non-human signal wakes a dormant agent into `sentinel`.
+- An active agent stays active for 300 seconds after the latest direct or high-salience signal. An empty tick during this interval keeps the existing mode.
+- A sentinel can dream after 600 seconds of inactivity and becomes dormant after 3,600 seconds.
+- A dormant agent can dream after 1,800 seconds of inactivity. A finished or deferred dream returns the agent to dormant and starts the backoff interval.
+- Emergency triggers `:firmware_violation` and `:extinction_protocol` promote the agent immediately.
 
 ## 16 Active Phases (full_active)
 
@@ -46,12 +66,10 @@ Mode transitions are driven by signal salience thresholds and time-since-signal:
 15. `homeostasis_regulation` (5%)
 16. `post_tick_reflection` (5%)
 
-Phase budgets are informational — enforcement is at the tick level, not per-phase.
-Execution budgets use a monotonic clock and stop starting phases once the
-mode's budget is exhausted; an already-running handler is not forcibly
-interrupted. Corrected promotion runs the existing 16-phase, 5-second-budget
-active schedule instead of the 5-phase sentinel schedule for the first human
-interaction. Optional work shares that budget and is disabled by default.
+Phase percentages are informational. The scheduler checks the monotonic clock
+before starting each phase. A running handler can finish even if it exceeds
+the budget. The first direct human interaction gets the 16-phase, five-second
+active schedule. Optional work shares that budget and is disabled by default.
 
 ## 10 Dream Phases (dormant_active)
 
@@ -74,8 +92,8 @@ Only these opt-ins are supported:
 
 | Phase | Mode and placement | Required preceding result |
 |---|---|---|
-| `global_workspace` | `full_active`, after gut instinct and before action selection | Successful sensory processing |
-| `metacognition` | `full_active`, after post-tick reflection | Successful reflection |
+| `global_workspace` | `full_active`, after gut instinct and before action selection | Meaningful, successful sensory processing |
+| `metacognition` | `full_active`, after post-tick reflection | Meaningful, successful reflection |
 
 ```ruby
 result = client.execute_tick(
@@ -87,10 +105,9 @@ result = client.execute_tick(
 
 Unknown names or a non-array opt-in raise `ArgumentError` before tick state
 advances. Repeated names run once. An opt-in does not override the operating
-mode. Missing optional handlers return `status: :unavailable`; failed, missing,
+mode. Missing optional handlers return `status: :unavailable`. Failed, missing,
 or deferred prerequisite results return `status: :deferred` without invoking
-the dependent handler. The caller remains responsible for domain readiness:
-submit real candidates to the same workspace that competes, consume its result,
+the dependent handler. The caller must submit real candidates to the same workspace that competes, consume its result,
 and do not supply fabricated claim, belief, or intention IDs.
 
 `phases_scheduled` is the selected schedule, `phases_executed` contains the
@@ -98,8 +115,7 @@ visited phases (including unavailable/no-handler results), and `phases_skipped`
 contains phases not visited because the shared tick budget expired. Inspect each
 phase's result status rather than treating a visited phase as completed work.
 
-The other currently unscheduled GAIA mappings are deliberately **not** tick
-opt-ins:
+These GAIA mappings have separate triggers.
 
 | Mapping | Activation owner / reason |
 |---|---|
@@ -128,7 +144,7 @@ gem 'lex-tick'
 ## Usage
 
 ```ruby
-require 'legion/extensions/tick'
+require 'legion/extensions/tick/client'
 
 client = Legion::Extensions::Tick::Client.new
 
@@ -136,10 +152,10 @@ client = Legion::Extensions::Tick::Client.new
 result = client.execute_tick(
   signals: [{ salience: 0.8, source_type: :human_direct, content: "Hello" }],
   phase_handlers: {
-    sensory_processing: ->(state:, signals:, prior_results:) {
+    sensory_processing: ->(state:, signals:, prior_results:, **) {
       { processed: signals.size }
     },
-    action_selection: ->(state:, signals:, prior_results:) {
+    action_selection: ->(state:, signals:, prior_results:, **) {
       { action: :respond }
     }
   }
@@ -162,9 +178,12 @@ client.evaluate_mode_transition(
 )
 ```
 
+The result preserves supplied `identity`, `conversation_id` and `exchange_id`.
+Other caller context is passed only to the handlers.
+
 ## State Object
 
-The `State` object (`Helpers::State`) persists across ticks and tracks:
+The `Legion::Extensions::Tick::Helpers::State` object persists across ticks and tracks:
 
 - `mode` - current operating mode
 - `tick_count` - total ticks executed
@@ -178,7 +197,8 @@ The `State` object (`Helpers::State`) persists across ticks and tracks:
 
 ```bash
 bundle install
-bundle exec rspec
+mkdir -p tmp
+bundle exec rspec --format json --out tmp/rspec_results.json --format progress --out tmp/rspec_progress.txt
 bundle exec rubocop
 ```
 

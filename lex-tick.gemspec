@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-require_relative 'lib/legion/extensions/tick/version'
+require File.expand_path('lib/legion/extensions/tick/version', __dir__)
 
 Gem::Specification.new do |spec|
   spec.name          = 'lex-tick'
@@ -15,14 +15,14 @@ Gem::Specification.new do |spec|
   spec.required_ruby_version = '>= 3.4'
 
   spec.metadata['homepage_uri'] = spec.homepage
-  spec.metadata['source_code_uri'] = 'https://github.com/LegionIO/lex-tick'
-  spec.metadata['documentation_uri'] = 'https://github.com/LegionIO/lex-tick'
-  spec.metadata['changelog_uri'] = 'https://github.com/LegionIO/lex-tick'
+  spec.metadata['source_code_uri'] = "#{spec.homepage}/tree/main"
+  spec.metadata['documentation_uri'] = "#{spec.homepage}/blob/main/README.md"
+  spec.metadata['changelog_uri'] = "#{spec.homepage}/blob/main/CHANGELOG.md"
   spec.metadata['bug_tracker_uri'] = 'https://github.com/LegionIO/lex-tick/issues'
   spec.metadata['rubygems_mfa_required'] = 'true'
 
-  spec.files = Dir.chdir(File.expand_path(__dir__)) do
-    Dir.glob('{lib,spec}/**/*') + %w[lex-tick.gemspec Gemfile]
+  spec.files = Dir.chdir(__dir__) do
+    Dir['{lib,spec}/**/*.rb'] + %w[lex-tick.gemspec Gemfile README.md CHANGELOG.md LICENSE]
   end
   spec.require_paths = ['lib']
 
@@ -30,7 +30,7 @@ Gem::Specification.new do |spec|
   spec.add_dependency 'legion-crypt',     '>= 1.4.9'
   spec.add_dependency 'legion-data',      '>= 1.4.17'
   spec.add_dependency 'legion-json',      '>= 1.2.1'
-  spec.add_dependency 'legion-logging',   '>= 1.3.2'
-  spec.add_dependency 'legion-settings',  '>= 1.3.14'
+  spec.add_dependency 'legion-logging',   '>= 1.5.0'
+  spec.add_dependency 'legion-settings',  '>= 1.4.5'
   spec.add_dependency 'legion-transport', '>= 1.3.9'
 end

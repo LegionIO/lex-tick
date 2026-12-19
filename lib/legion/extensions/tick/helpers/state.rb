@@ -8,7 +8,7 @@ module Legion
           attr_reader :mode, :tick_count, :last_signal_at, :last_high_salience_at, :last_dream_completed_at,
                       :last_dream_deferred_at, :phase_results, :current_phase, :mode_history
 
-          def initialize(mode: :dormant)
+          def initialize(mode: :dormant, **)
             @mode = mode
             @tick_count = 0
             @last_signal_at = nil
@@ -20,14 +20,14 @@ module Legion
             @mode_history = [{ mode: mode, at: Time.now.utc }]
           end
 
-          def record_signal(salience: 0.0, source_type: nil)
+          def record_signal(salience: 0.0, source_type: nil, **)
             @last_signal_at = Time.now.utc
-            return unless salience >= Constants::HIGH_SALIENCE_THRESHOLD || source_type == :human_direct
+            return unless salience >= Legion::Extensions::Tick::Helpers::Constants::HIGH_SALIENCE_THRESHOLD || source_type == :human_direct
 
             @last_high_salience_at = Time.now.utc
           end
 
-          def record_phase(phase, result)
+          def record_phase(phase:, result:, **)
             @current_phase = phase
             @phase_results[phase] = result
           end
@@ -38,19 +38,19 @@ module Legion
             @current_phase = nil
           end
 
-          def transition_to(new_mode)
+          def transition_to(new_mode:, **)
             return if new_mode == @mode
 
             @mode = new_mode
             @mode_history << { mode: new_mode, at: Time.now.utc }
-            @mode_history.shift while @mode_history.size > 50
+            @mode_history.shift if @mode_history.size > 50
           end
 
-          def record_dream_completed
+          def record_dream_completed(**)
             @last_dream_completed_at = Time.now.utc
           end
 
-          def record_dream_deferred
+          def record_dream_deferred(**)
             @last_dream_deferred_at = Time.now.utc
           end
 
@@ -72,13 +72,13 @@ module Legion
             Time.now.utc - @last_dream_completed_at
           end
 
-          def seconds_since_dream_deferred
+          def seconds_since_dream_deferred(**)
             return Float::INFINITY unless @last_dream_deferred_at
 
             Time.now.utc - @last_dream_deferred_at
           end
 
-          def to_h
+          def to_h(**)
             {
               mode:                    @mode,
               tick_count:              @tick_count,

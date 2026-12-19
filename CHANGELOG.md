@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.1.21] - 2026-12-18
+### Changed
+- Use one heartbeat actor and submit due goal steps to Executive through the host dispatcher and Ingress.
+- Remove the second timer, local registration, receipt queue and custom exception handling.
+
+## [0.1.20] - 2026-12-18
+### Added
+- Run one coalesced executive wake on a separate local timer. The runner requires the current registration capability and has no HTTP route, MCP tool, or subscription.
+- Preserve the sole heartbeat while a private operation is busy. Closing or replacing a registration invalidates its worker.
+
+### Changed
+- Honor the registered GAIA heartbeat interval and pass `scheduled: true` to registered agents. Standalone ticks and synchronous legacy agents retain their own dispatch paths.
+- Configure standalone heartbeat and worker cadence under `extensions.tick`. Move `tick.jitter_enabled` to `extensions.tick.jitter_enabled`. Every now manages the initial delay.
+- Require legion-logging 1.5.0 and legion-settings 1.4.5 or newer. Exercise real LegionIO actor dispatch in development.
+
+## [0.1.19] - 2026-12-18
+### Fixed
+- Run the full active schedule on the first direct human turn from dormant or dreaming mode. Keep the existing tick budget, forced mode, ambient transitions and idle demotion.
+- Restore explicit opt-in for global workspace and metacognition. Missing or incomplete prerequisites defer optional work within the existing budget.
+- Report the actual schedule and caller-supplied correlation IDs, measure elapsed time with a monotonic clock, and back off incomplete dreams without claiming completion.
+- Accept named mode and phase arguments in the schedule and state helpers.
+- Load the standalone tick client's logging dependency without requiring a framework boot.
+
 ## [0.1.18] - 2026-10-29
 ### Added
 - Explicit `enabled_optional_phases:` scheduling for `global_workspace` before action selection and `metacognition` after reflection, with unchanged defaults, mode restrictions, prerequisite checks, and budget accounting.

@@ -17,6 +17,12 @@ RSpec.describe Legion::Extensions::Tick::Client do
     expect(client.tick_status[:mode]).to eq(:sentinel)
   end
 
+  it 'runs a full active tick with all 16 phases' do
+    client = described_class.new(mode: :full_active)
+    result = client.execute_tick(signals: [{ salience: 0.9, source_type: :human_direct }])
+    expect(result[:phases_executed].size).to eq(16)
+  end
+
   it 'executes standalone without the framework or its test helper supplying logging' do
     script = <<~RUBY
       require 'legion/extensions/tick/client'
@@ -30,5 +36,15 @@ RSpec.describe Legion::Extensions::Tick::Client do
 
     expect(status.success?).to be(true), output
     expect(output).to include('standalone consolidation completed')
+  end
+
+  it 'loads logging and executes without framework boot or test helper injection' do
+    script = <<~RUBY
+      require 'legion/extensions/tick/client'
+      result = Legion::Extensions::Tick::Client.new.execute_tick(signals: [{source_type: :human_direct}])
+      abort unless result[:mode] == :full_active
+    RUBY
+    output, status = Open3.capture2e(RbConfig.ruby, '-Ilib', '-e', script)
+    expect(status.success?).to be(true), output
   end
 end

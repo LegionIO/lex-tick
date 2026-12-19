@@ -3,42 +3,42 @@
 require 'bundler/setup'
 require 'legion/logging'
 require 'legion/settings'
-require 'legion/cache/helper'
-require 'legion/crypt/helper'
-require 'legion/data/helper'
-require 'legion/json/helper'
-require 'legion/transport/helper'
 
-module Legion
-  module Extensions
-    module Helpers
-      module Lex
-        include Legion::Logging::Helper
-        include Legion::Settings::Helper
-        include Legion::Cache::Helper
-        include Legion::Crypt::Helper
-        include Legion::Data::Helper
-        include Legion::JSON::Helper
-        include Legion::Transport::Helper
-      end
-    end
+Legion::Settings.load
+Legion::Logging.setup(log_file: '/dev/null', level: 'fatal')
 
-    module Actors
-      class Every
-        include Helpers::Lex
-      end
-
-      class Once
-        include Helpers::Lex
-      end
-    end
-  end
-end
-
+require 'legion/events'
+require 'legion/runner'
+require 'legion/extensions/core'
 require 'legion/extensions/tick'
+
+Legion::Extensions::Tick.build_settings
 
 RSpec.configure do |config|
   config.example_status_persistence_file_path = '.rspec_status'
   config.disable_monkey_patching!
   config.expect_with(:rspec) { |c| c.syntax = :expect }
+end
+
+RSpec.shared_context 'a hosted Tick timer' do
+  let(:timers) { [] }
+  let(:timer_settings) { Legion::Extensions::Tick.default_settings }
+
+  around do |example|
+    previous = Legion::Settings[:extensions][:tick]
+    Legion::Settings[:extensions][:tick] = timer_settings
+    example.run
+  ensure
+    Legion::Settings[:extensions][:tick] = previous
+  end
+
+  before do
+    hide_const('Legion::Extensions::Cortex')
+    hide_const('Legion::Gaia')
+    allow(Concurrent::TimerTask).to receive(:new) do |execution_interval:, run_now:, &callback|
+      timer = instance_double(Concurrent::TimerTask, execute: true, shutdown: true)
+      timers << { timer: timer, interval: execution_interval, run_now: run_now, callback: callback }
+      timer
+    end
+  end
 end
