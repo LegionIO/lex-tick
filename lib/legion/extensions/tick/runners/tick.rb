@@ -1,7 +1,6 @@
 # frozen_string_literal: true
 
-require 'legion/extensions/tick/helpers/local_runner'
-require 'legion/extensions/tick/helpers/timer'
+require 'legion/extensions/tick/helpers/heartbeat'
 
 module Legion
   module Extensions
@@ -10,7 +9,7 @@ module Legion
         module Tick
           include Legion::Extensions::Helpers::Lex
           extend Legion::Extensions::Definitions
-          extend Legion::Extensions::Tick::Helpers::LocalRunner
+          extend Legion::Extensions::Tick::Helpers::Heartbeat
 
           definition :heartbeat,
                      desc:             'Run the heartbeat and submit due goal work to Executive.',
@@ -20,7 +19,7 @@ module Legion
                      outputs:          { success: { type: :boolean }, status: { type: :symbol } }
 
           def heartbeat(**)
-            unless Legion::Extensions::Tick::Helpers::Timer.agent?
+            unless Legion::Extensions::Tick::Helpers::Heartbeat.agent?
               Legion::Extensions::Tick::Runners::Orchestrator.execute_tick(signals: [], phase_handlers: {})
               return { success: true, status: :standalone }
             end

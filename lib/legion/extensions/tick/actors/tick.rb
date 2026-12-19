@@ -1,30 +1,43 @@
 # frozen_string_literal: true
 
 require 'legion/extensions/tick'
-require 'legion/extensions/tick/helpers/timer'
+require 'legion/extensions/tick/helpers/heartbeat'
 
 module Legion
   module Extensions
     module Tick
       module Actor
         class Tick < Legion::Extensions::Actors::Every
-          include Legion::Extensions::Tick::Helpers::Timer
-
           run_now true
           check_subtask false
           remote_invocable false
 
           def initialize(**)
-            return unless timer_allowed?
+            return unless self.class.enabled && settings[:enabled] != false
+            return if Legion::Extensions.const_defined?(:Cortex, false)
 
-            interval = if Legion::Extensions::Tick::Helpers::Timer.agent?
+            interval = if Legion::Extensions::Tick::Helpers::Heartbeat.agent?
                          Legion::Gaia.settings[:heartbeat_interval]
                        else
                          settings[:heartbeat_interval]
                        end
-            @interval = positive_interval(key: :heartbeat_interval, value: interval)
+            seconds = Float(interval, exception: false)
+            @interval = seconds&.finite? && seconds.positive? ? seconds : Legion::Extensions::Tick.default_settings[:heartbeat_interval]
             @active = true
             super
+          end
+
+          def active?(**) = @active == true
+          alias enabled? active?
+
+          # Every may already have enqueued the first callback when cancelled.
+          def runner(**)
+            super() if active?
+          end
+
+          def cancel(**)
+            @active = false
+            super()
           end
 
           def function(**)

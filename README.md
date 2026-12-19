@@ -17,6 +17,11 @@ The heartbeat returns `queued` when Dispatch accepts the submission. Executive r
 actual result through Runner, which owns task creation, status reporting and relationship checks.
 Ticks with no due work create no Executive job. The trigger has no HTTP route, subscription or model tool.
 
+The actor owns cadence, startup and cancellation. A queued callback checks whether
+the actor is still active. An invalid mode returns `success: false` and `:invalid_mode`
+without changing the current mode. Execution failures go to `handle_exception` with
+the tick number and mode, then propagate with their original backtrace.
+
 ### Timer settings
 
 Intervals use seconds. Reload the host to apply a new cadence.

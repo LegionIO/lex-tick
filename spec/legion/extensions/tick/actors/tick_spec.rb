@@ -28,6 +28,7 @@ RSpec.describe Legion::Extensions::Tick::Actor::Tick do
     expect(described_class.name.sub('::Actor::', '::Runners::')).to eq(runner.name)
     expect(Legion::Extensions::Tick.remote_invocable?).to be(false)
     expect(runner.public_instance_methods(false)).to contain_exactly(:heartbeat)
+    expect(runner.methods(false)).to be_empty
     expect(runner.skip_routes).to eq([:heartbeat])
     expect(runner.definition_for(:heartbeat)).to include(remote_invocable: false, mcp_exposed: false)
   end
@@ -164,7 +165,9 @@ RSpec.describe Legion::Extensions::Tick::Actor::Tick do
   end
 
   it 'uses host cancellation for the heartbeat' do
+    expect(actor).to be_active
     actor.cancel
+    expect(actor).not_to be_active
     expect(actor).not_to be_enabled
     expect(actor.schedule).to be_nil
     expect { |fire| actor.runner(&fire) }.not_to yield_control

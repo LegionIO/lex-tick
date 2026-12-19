@@ -202,13 +202,19 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator do
     it 'does not immediately repeat earlier dream effects when a later phase raises' do
       allow(client.send(:tick_state)).to receive(:seconds_since_signal).and_return(1801.0)
       calls = []
+      failure = RuntimeError.new('failed association')
       handlers = dream_handlers.merge(
         memory_audit:     ->(**) { calls << :audit },
-        association_walk: ->(**) { raise 'failed association' }
+        association_walk: ->(**) { raise failure }
       )
       client.set_mode(mode: :dormant_active)
 
-      expect { client.execute_tick(phase_handlers: handlers) }.to raise_error('failed association')
+      expect(client).to receive(:handle_exception).with(failure, level: :error, handled: false, operation: 'tick.orchestrator.execute_tick',
+                                                               tick: 1, mode: :dormant_active).once
+      expect { client.execute_tick(phase_handlers: handlers) }.to raise_error(RuntimeError) do |error|
+        expect(error).to equal(failure)
+        expect(error.backtrace.first).to include('orchestrator_spec.rb')
+      end
       expect(client.tick_status[:last_dream_completed_at]).to be_nil
       expect(client.tick_status[:last_dream_deferred_at]).not_to be_nil
       expect(client.execute_tick(phase_handlers: handlers)[:phases_executed]).to eq([:memory_consolidation])
@@ -499,9 +505,12 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator do
       expect(result[:mode]).to eq(:full_active)
     end
 
-    it 'rejects invalid mode' do
+    it 'rejects an invalid mode without creating an exception or changing state' do
+      previous = client.tick_status
+      expect(client).not_to receive(:handle_exception)
       result = client.set_mode(mode: :invalid)
-      expect(result[:error]).to eq(:invalid_mode)
+      expect(result).to include(success: false, error: :invalid_mode, valid_modes: Legion::Extensions::Tick::Helpers::Constants::MODES)
+      expect(client.tick_status).to eq(previous)
     end
   end
 

@@ -2,6 +2,8 @@
 
 ## [0.1.21] - 2026-12-18
 ### Changed
+- Keep cadence and cancellation on the heartbeat actor. Exclude only the heartbeat from route generation.
+- Return invalid modes as validation failures. Report the original execution exception with its tick and mode, then propagate it after dream cleanup.
 - Use one heartbeat actor and submit due goal steps to Executive through the host dispatcher and Ingress.
 - Remove the second timer, local registration, receipt queue and custom exception handling.
 - Keep the standalone bundle independent of the host gem and exercise the timer and job handoff against test doubles.

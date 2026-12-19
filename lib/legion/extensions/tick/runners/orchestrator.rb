@@ -97,8 +97,7 @@ module Legion
 
           def set_mode(mode:, **)
             unless Legion::Extensions::Tick::Helpers::Constants::MODES.include?(mode)
-              log.warn '[tick] invalid mode requested'
-              return { error: :invalid_mode, valid_modes: Legion::Extensions::Tick::Helpers::Constants::MODES }
+              return { success: false, error: :invalid_mode, valid_modes: Legion::Extensions::Tick::Helpers::Constants::MODES }
             end
 
             previous = tick_state.mode
@@ -166,6 +165,10 @@ module Legion
               results:          results,
               elapsed:          total_elapsed
             }.merge(context.slice(:identity, :conversation_id, :exchange_id))
+          rescue StandardError => e
+            handle_exception(e, level: :error, handled: false, operation: 'tick.orchestrator.execute_tick',
+                                tick: state.tick_count, mode: state.mode)
+            raise
           ensure
             # Finished dreams have already switched to dormant. If a handler
             # interrupted the cycle, back off before propagating the exception.

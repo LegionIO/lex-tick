@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'legion/extensions/tick/version'
+require 'legion/extensions/tick/settings'
 require 'legion/extensions/tick/helpers/constants'
 require 'legion/extensions/tick/helpers/jitter'
 require 'legion/extensions/tick/helpers/state'
@@ -11,10 +12,6 @@ module Legion
     module Tick
       # The standalone client runs without the optional LegionIO host.
       extend Legion::Extensions::Core if Legion::Extensions.const_defined?(:Core, false)
-
-      def self.default_settings(**)
-        { heartbeat_interval: 1, jitter_enabled: true }
-      end
 
       def self.transport_required?(**) = false
       def self.skills_required?(**) = false
