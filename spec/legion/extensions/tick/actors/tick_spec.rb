@@ -11,35 +11,24 @@ RSpec.describe Legion::Extensions::Tick::Actor::Tick do
 
   let(:runner) { Legion::Extensions::Tick::Runners::Tick }
 
-  it 'uses Every and Runner for the only timer, without creating a task for each heartbeat' do
+  it 'asks Every to run the heartbeat immediately with normal runner dispatch' do
+    expect(described_class.superclass).to eq(Legion::Extensions::Actors::Every)
+    expect(described_class.options).to eq(run_now: true, check_subtask: false, remote_invocable: false)
     expect(actor).to be_enabled
-    expect(actor.runner_class).to eq(runner)
     expect(actor.function).to eq(:heartbeat)
-    expect(actor.time).to eq(1)
-    expect(actor).to be_run_now
-    expect(actor).to be_use_runner
-    expect(actor).not_to be_generate_task
-    expect(actor).not_to be_check_subtask
-    expect(actor).not_to be_remote_invocable
-    expect(timers).to contain_exactly(hash_including(interval: 1, run_now: true))
-    expect(timers.first[:timer]).to have_received(:execute).once
-    expect(Legion::Runner).to receive(:run)
-      .with(hash_including(runner_class: runner, function: :heartbeat, generate_task: false, check_subtask: false))
-      .and_call_original
+    expect(actor.schedule).to eq(interval: 1, delay: 0)
+    expect { |fire| actor.runner(&fire) }.to yield_with_args(:heartbeat)
     expect(Legion::Extensions::Tick::Runners::Orchestrator).to receive(:execute_tick)
       .with(signals: [], phase_handlers: {}).once.and_call_original
-    timers.first[:callback].call
+    expect(runner.heartbeat).to eq(success: true, status: :standalone)
   end
 
-  it 'builds just the heartbeat timer and no work subscription' do
-    extension = Legion::Extensions::Tick
-    allow(extension).to receive(:build_transport)
-    extension.autobuild
-    expect(extension.actors.keys).to eq([:tick])
-    expect(extension.actors[:tick]).to include(type: 'literal', actor_class: described_class)
-    expect(extension.runners.keys).to contain_exactly(:orchestrator, :tick)
-    expect(extension.runners[:tick][:class_methods].keys).to eq([:heartbeat])
-    expect(extension.routes.keys.grep(%r{/tick/heartbeat})).to be_empty
+  it 'declares one matching local heartbeat without remote subscriptions, HTTP routes or model tools' do
+    expect(Dir['lib/legion/extensions/tick/actors/*.rb'].map { |path| File.basename(path) }).to eq(['tick.rb'])
+    expect(described_class.name.sub('::Actor::', '::Runners::')).to eq(runner.name)
+    expect(Legion::Extensions::Tick.remote_invocable?).to be(false)
+    expect(runner.public_instance_methods(false)).to contain_exactly(:heartbeat)
+    expect(runner.skip_routes).to eq([:heartbeat])
     expect(runner.definition_for(:heartbeat)).to include(remote_invocable: false, mcp_exposed: false)
   end
 
@@ -52,13 +41,13 @@ RSpec.describe Legion::Extensions::Tick::Actor::Tick do
   it 'does not create a timer when Cortex owns scheduling' do
     stub_const('Legion::Extensions::Cortex', Module.new)
     expect(actor).not_to be_enabled
-    expect(timers).to be_empty
+    expect(actor.schedule).to be_nil
   end
 
   it 'does not create a timer for a disabled extension' do
     timer_settings[:enabled] = false
     expect(actor).not_to be_enabled
-    expect(timers).to be_empty
+    expect(actor.schedule).to be_nil
   end
 
   context 'with a GAIA host' do
@@ -75,7 +64,7 @@ RSpec.describe Legion::Extensions::Tick::Actor::Tick do
       expect(actor.time).to eq(0.125)
       expect(Legion::Dispatch).not_to receive(:submit)
       expect(Legion::Gaia).to receive(:heartbeat).with(no_args).once
-      timers.first[:callback].call
+      expect(runner.heartbeat).to eq(success: true, status: :ticked)
     end
 
     it 'queues only the idle tick arguments and lets Ingress create the task' do
@@ -86,13 +75,32 @@ RSpec.describe Legion::Extensions::Tick::Actor::Tick do
         { mode: :dormant, identity: 'reader', results: { content: 'not task data' } }
       end
       allow(Legion::Dispatch).to receive(:submit) { |&operation| queue << operation }
-      expect(Legion::Ingress).to receive(:run).with(
+      allow(Legion::Ingress).to receive(:run).and_return(status: 'task.completed')
+
+      expect(runner.heartbeat).to eq(success: true, status: :queued)
+      expect(queue.size).to eq(1)
+      expect(Legion::Ingress).not_to have_received(:run)
+      queue.first.call
+      expect(Legion::Ingress).to have_received(:run).with(
         runner_class: target, function: 'advance', source: 'lex-tick', payload: { args: job },
         generate_task: true, check_subtask: true
-      ).once.and_return(status: 'task.completed')
-      expect(actor.runner[:result]).to eq(success: true, status: :queued)
-      expect(queue.size).to eq(1)
-      queue.first.call
+      ).once
+    end
+
+    it 'preserves preparation-only requests and lets the original worker exception propagate' do
+      goals
+      queue = []
+      audit = job.merge(prepare_only: true)
+      allow(Legion::Gaia).to receive(:heartbeat) do |&idle|
+        idle.call(**audit)
+        { mode: :dormant_active }
+      end
+      allow(Legion::Dispatch).to receive(:submit) { |&operation| queue << operation }
+      failure = IOError.new('worker failure')
+      expect(Legion::Ingress).to receive(:run).with(hash_including(payload: { args: audit })).and_raise(failure)
+
+      expect(runner.heartbeat).to eq(success: true, status: :queued)
+      expect { queue.fetch(0).call }.to raise_error(failure)
     end
 
     it 'reports a refused handoff and never executes it inline' do
@@ -134,37 +142,31 @@ RSpec.describe Legion::Extensions::Tick::Actor::Tick do
       timer_settings[:heartbeat_interval] = value
       expect(described_class.new.time).to eq(Legion::Extensions::Tick.default_settings[:heartbeat_interval])
     end
-    expect(timers.map { |entry| entry[:interval] }).to all(eq(1))
   end
 
   it 'uses the Every delay hook for positive initial jitter without sleeping during boot' do
     allow(Legion::Extensions::Tick::Helpers::Jitter).to receive(:deterministic_jitter)
       .with(task_name: described_class.name, interval_seconds: 60).and_return(5)
     timer_settings[:heartbeat_interval] = 60
-    expect(Concurrent::ScheduledTask).to receive(:execute).with(5.0).once.and_yield
     expect(actor).to be_enabled
-    expect(timers.first[:timer]).to have_received(:execute).once
+    expect(actor.schedule).to eq(interval: 60, delay: 5)
   end
 
   it 'starts immediately when the jitter offset is zero' do
-    expect(Concurrent::ScheduledTask).not_to receive(:execute)
-    expect(actor.delay).to eq(0)
-    expect(timers.first[:timer]).to have_received(:execute).once
+    expect(actor.schedule).to eq(interval: 1, delay: 0)
   end
 
   it 'skips jitter entirely when the operator disables it' do
     timer_settings[:jitter_enabled] = false
     timer_settings[:heartbeat_interval] = 60
     expect(Legion::Extensions::Tick::Helpers::Jitter).not_to receive(:deterministic_jitter)
-    expect(actor.delay).to eq(0)
-    expect(timers.first[:timer]).to have_received(:execute).once
+    expect(actor.schedule).to eq(interval: 60, delay: 0)
   end
 
   it 'uses host cancellation for the heartbeat' do
     actor.cancel
     expect(actor).not_to be_enabled
-    expect(timers.first[:timer]).to have_received(:shutdown).once
-    expect(Legion::Extensions::Tick::Runners::Orchestrator).not_to receive(:execute_tick)
-    timers.first[:callback].call
+    expect(actor.schedule).to be_nil
+    expect { |fire| actor.runner(&fire) }.not_to yield_control
   end
 end

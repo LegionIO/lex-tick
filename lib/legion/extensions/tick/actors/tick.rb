@@ -1,6 +1,5 @@
 # frozen_string_literal: true
 
-require 'legion/extensions/actors/every'
 require 'legion/extensions/tick'
 require 'legion/extensions/tick/helpers/timer'
 

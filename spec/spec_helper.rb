@@ -7,12 +7,10 @@ require 'legion/settings'
 Legion::Settings.load
 Legion::Logging.setup(log_file: '/dev/null', level: 'fatal')
 
-require 'legion/events'
-require 'legion/runner'
-require 'legion/extensions/core'
+require_relative 'support/tick_host'
 require 'legion/extensions/tick'
 
-Legion::Extensions::Tick.build_settings
+Legion::Settings[:extensions][:tick] = Legion::Extensions::Tick.default_settings
 
 RSpec.configure do |config|
   config.example_status_persistence_file_path = '.rspec_status'
@@ -21,7 +19,6 @@ RSpec.configure do |config|
 end
 
 RSpec.shared_context 'a hosted Tick timer' do
-  let(:timers) { [] }
   let(:timer_settings) { Legion::Extensions::Tick.default_settings }
 
   around do |example|
@@ -35,10 +32,7 @@ RSpec.shared_context 'a hosted Tick timer' do
   before do
     hide_const('Legion::Extensions::Cortex')
     hide_const('Legion::Gaia')
-    allow(Concurrent::TimerTask).to receive(:new) do |execution_interval:, run_now:, &callback|
-      timer = instance_double(Concurrent::TimerTask, execute: true, shutdown: true)
-      timers << { timer: timer, interval: execution_interval, run_now: run_now, callback: callback }
-      timer
-    end
+    stub_const('Legion::Dispatch', Module.new)
+    stub_const('Legion::Ingress', Module.new)
   end
 end

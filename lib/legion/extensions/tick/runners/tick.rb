@@ -1,9 +1,5 @@
 # frozen_string_literal: true
 
-require 'legion/dispatch'
-require 'legion/ingress'
-require 'legion/extensions/definitions'
-require 'legion/extensions/helpers/lex'
 require 'legion/extensions/tick/helpers/local_runner'
 require 'legion/extensions/tick/helpers/timer'
 

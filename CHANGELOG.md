@@ -4,6 +4,7 @@
 ### Changed
 - Use one heartbeat actor and submit due goal steps to Executive through the host dispatcher and Ingress.
 - Remove the second timer, local registration, receipt queue and custom exception handling.
+- Keep the standalone bundle independent of the host gem and exercise the timer and job handoff against test doubles.
 
 ## [0.1.20] - 2026-12-18
 ### Added

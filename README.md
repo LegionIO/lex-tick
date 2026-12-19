@@ -195,11 +195,17 @@ The `Legion::Extensions::Tick::Helpers::State` object persists across ticks and 
 
 ## Development
 
+The standalone client and this gem's test suite run without installing the LegionIO
+host. In a running service, extension discovery supplies the actor base, runner
+helpers and definition DSL. The service owns Dispatch and Ingress. Unit tests
+exercise Tick with doubles at those boundaries, including delayed startup,
+cancellation, queue rejection and the arguments sent to Executive.
+
 ```bash
 bundle install
 mkdir -p tmp
 bundle exec rspec --format json --out tmp/rspec_results.json --format progress --out tmp/rspec_progress.txt
-bundle exec rubocop
+bundle exec rubocop -A
 ```
 
 ## License
