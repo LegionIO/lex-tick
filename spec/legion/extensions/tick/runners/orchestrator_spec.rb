@@ -17,6 +17,36 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator do
     end
   end
 
+  describe '#idle_transition' do
+    it 'uses the same idle and backoff clocks as execution without advancing the tick' do
+      now = Time.now.utc
+      started = now
+      timing = Legion::Extensions::Tick.default_settings
+      allow(Time).to receive(:now) { now }
+      expect(client.idle_transition).to eq(due: false, mode: :dormant)
+      client.execute_tick(signals: [{ source_type: :human_direct }])
+      expect(client.idle_transition).to eq(due: false, mode: :full_active)
+      now = started + timing[:active_timeout]
+      expect(client.idle_transition).to eq(due: true, mode: :sentinel)
+      expect(client.tick_status).to include(tick_count: 1, mode: :full_active)
+      expect(client.execute_tick[:mode]).to eq(:sentinel)
+      expect(client.idle_transition[:due]).to be(false)
+      now = started + timing[:sentinel_to_dream_threshold]
+      expect(client.idle_transition).to eq(due: true, mode: :dormant_active)
+      expect(client.execute_tick[:phases_scheduled]).to include(:dream_narration)
+      expect(client.idle_transition[:due]).to be(false)
+      now += timing[:dream_backoff_interval]
+      expect(client.idle_transition[:due]).to be(true)
+    end
+
+    it 'leaves a forced dream available to execute exactly once' do
+      client.set_mode(mode: :dormant_active)
+      2.times { expect(client.idle_transition[:due]).to be(true) }
+      expect(client.execute_tick[:phases_scheduled]).to include(:dream_narration)
+      expect(client.idle_transition[:due]).to be(false)
+    end
+  end
+
   describe '#execute_tick' do
     let(:dream_handlers) do
       Legion::Extensions::Tick::Helpers::Constants::DREAM_PHASES.to_h do |phase|

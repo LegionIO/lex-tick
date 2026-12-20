@@ -17,6 +17,11 @@ The heartbeat returns `queued` when Dispatch accepts the submission. Executive r
 actual result through Runner, which owns task creation, status reporting and relationship checks.
 Ticks with no due work create no Executive job. The trigger has no HTTP route, subscription or model tool.
 
+On an empty heartbeat, GAIA can call `idle_transition` on each person's Tick client.
+The result reports `due` and the target `mode` using the same cooldown and dream
+backoff windows as `execute_tick`. Checking leaves the current mode, tick count,
+and any one-cycle override intact.
+
 The actor owns cadence, startup and cancellation. A queued callback checks whether
 the actor is still active. An invalid mode returns `success: false` and `:invalid_mode`
 without changing the current mode. Execution failures go to `handle_exception` with

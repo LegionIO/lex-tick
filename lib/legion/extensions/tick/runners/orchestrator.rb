@@ -49,6 +49,21 @@ module Legion
             apply_transition(state: state, activity: activity, timing: timing, dream_complete: dream_complete)
           end
 
+          # A host may have many independent tick clients. Peek without consuming
+          # an override, advancing the clock or starting another timer.
+          def idle_transition(**)
+            state = tick_state
+            return { due: true, mode: state.mode } if @mode_forced || state.mode == :dormant_active
+            return { due: false, mode: state.mode } unless state.last_signal_at
+
+            timing = Legion::Extensions::Tick::Helpers::Timing.current
+            activity = signal_activity(signals: [], timing: timing)
+            target = Legion::Extensions::Tick::Helpers::Timing.next_mode(
+              state: state, activity: activity, timing: timing, dream_complete: false
+            )
+            { due: target != state.mode, mode: target }
+          end
+
           def tick_status(**)
             status = tick_state.to_h
             log.debug "[tick] status query: mode=#{status[:mode]} tick_count=#{status[:tick_count]}"

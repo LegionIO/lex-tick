@@ -2,6 +2,7 @@
 
 ## [0.1.21] - 2026-12-18
 ### Changed
+- Expose a read-only idle transition check so a host can service individual dream cycles on the existing timer.
 - Configure retained mode changes with `extensions.tick.mode_history_limit`, defaulting to 50 entries. Remove unused per-phase allocations and the unused emergency latency estimate.
 - Read live mode timeouts, dream idle and backoff windows, salience threshold and per-mode tick budgets from `extensions.tick`. Validate one snapshot before changing state and retain the existing mode budgets as hard ceilings.
 - Configure the initial jitter ratio and cap under `extensions.tick`. Preserve the running agent's `gaia.heartbeat_interval` override, deterministic startup offset and 900-second ceiling.
