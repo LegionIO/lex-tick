@@ -37,7 +37,7 @@ module Legion
 
           # Keep the job on the agent's node. Dispatch owns the worker pool and
           # Ingress owns task execution, completion, and relationship handling.
-          def submit_goal(tick:, started_at:, prepare_only:)
+          def submit_goal(tick:, started_at:, prepare_only:, **)
             # Executive is optional and only the host registers its runners.
             return { success: false, status: :unavailable } unless defined?(Legion::Extensions::Agentic::Executive::Runners::Goals)
 

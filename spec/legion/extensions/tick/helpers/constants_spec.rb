@@ -26,18 +26,12 @@ RSpec.describe Legion::Extensions::Tick::Helpers::Constants do
     end
   end
 
-  describe '.tick_budget' do
-    it 'returns 0.2s for dormant' do
-      expect(described_class.tick_budget(mode: :dormant)).to eq(0.2)
-    end
-
-    it 'returns 0.5s for sentinel' do
-      expect(described_class.tick_budget(mode: :sentinel)).to eq(0.5)
-    end
-
-    it 'returns 5.0s for full_active' do
-      expect(described_class.tick_budget(mode: :full_active)).to eq(5.0)
-    end
+  it 'uses independent default budgets so no caller can change the hard mode ceilings' do
+    budgets = Legion::Extensions::Tick.default_settings[:tick_budgets]
+    expect(budgets).to eq(dormant: 0.2, sentinel: 0.5, full_active: 5.0, dormant_active: 5.0)
+    budgets[:dormant_active] = 100
+    expect(Legion::Extensions::Tick::TICK_BUDGET_CEILINGS[:dormant_active]).to eq(5.0)
+    expect(Legion::Extensions::Tick.default_settings[:tick_budgets][:dormant_active]).to eq(5.0)
   end
 
   it 'defines exactly 16 phases' do
@@ -85,9 +79,5 @@ RSpec.describe Legion::Extensions::Tick::Helpers::Constants do
     it 'maps dormant_active to the 10 dream phases' do
       expect(Legion::Extensions::Tick::Helpers::Constants::MODE_PHASES[:dormant_active]).to eq(Legion::Extensions::Tick::Helpers::Constants::DREAM_PHASES)
     end
-  end
-
-  it 'retains a finite five-second default for dream ticks' do
-    expect(described_class.tick_budget(mode: :dormant_active)).to eq(5.0)
   end
 end

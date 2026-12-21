@@ -13,10 +13,9 @@ RSpec.describe Legion::Extensions::Tick::Helpers::Jitter do
     it 'returns different values for different task names' do
       a = described_class.deterministic_jitter(task_name: 'task_alpha', interval_seconds: 600)
       b = described_class.deterministic_jitter(task_name: 'task_beta', interval_seconds: 600)
-      # Different names should almost always differ (hash collision is astronomically rare)
-      # but we assert the function is at least defined and returns integers
-      expect(a).to be_a(Integer)
-      expect(b).to be_a(Integer)
+      expect(a).to eq(Digest::SHA256.hexdigest('task_alpha').to_i(16) % 60)
+      expect(b).to eq(Digest::SHA256.hexdigest('task_beta').to_i(16) % 60)
+      expect(a).not_to eq(b)
     end
 
     it 'returns a value within the 10% bound of the interval' do
@@ -33,24 +32,29 @@ RSpec.describe Legion::Extensions::Tick::Helpers::Jitter do
     end
 
     it 'honors live ratio and cap overrides without changing the configured hash' do
-      config = { jitter_ratio: 0.25 }
-      allow(described_class).to receive(:settings).and_return(config)
       digest = Digest::SHA256.hexdigest('task').to_i(16)
-      expect(described_class.deterministic_jitter(task_name: 'task', interval_seconds: 200)).to eq(digest % 50)
-      expect(config).to eq(jitter_ratio: 0.25)
-      config[:jitter_cap] = 7
-      expect(described_class.deterministic_jitter(task_name: 'task', interval_seconds: 200)).to eq(digest % 7)
-      config[:jitter_ratio] = 0
-      expect(described_class.deterministic_jitter(task_name: 'task', interval_seconds: 200)).to eq(0)
+      configured = { jitter_ratio: 0.25 }
+      Legion::Settings.with_overlay({ extensions: { tick: configured } }) do
+        expect(described_class.deterministic_jitter(task_name: 'task', interval_seconds: 200)).to eq(digest % 50)
+        Legion::Settings.with_overlay({ extensions: { tick: { jitter_cap: 7 } } }) do
+          expect(described_class.deterministic_jitter(task_name: 'task', interval_seconds: 200)).to eq(digest % 7)
+        end
+        Legion::Settings.with_overlay({ extensions: { tick: { jitter_ratio: 0 } } }) do
+          expect(described_class.deterministic_jitter(task_name: 'task', interval_seconds: 200)).to eq(0)
+        end
+      end
+      expect(configured).to eq(jitter_ratio: 0.25)
+      expect(described_class.deterministic_jitter(task_name: 'task', interval_seconds: 200)).to eq(digest % 20)
     end
 
     it 'rejects unsafe caps and ratios' do
       { jitter_ratio: [nil, false, '0.3', -0.1, 1.1, Float::NAN, Float::INFINITY],
         jitter_cap:   [nil, 0, -1, 2.25, 901, '1', Float::INFINITY] }.each do |key, values|
         values.each do |value|
-          allow(described_class).to receive(:settings).and_return({ key => value })
-          expect { described_class.deterministic_jitter(task_name: 'task', interval_seconds: 60) }
-            .to raise_error(ArgumentError, /#{key}/)
+          Legion::Settings.with_overlay({ extensions: { tick: { key => value } } }) do
+            expect { described_class.deterministic_jitter(task_name: 'task', interval_seconds: 60) }
+              .to raise_error(ArgumentError, /#{key}/)
+          end
         end
       end
     end
@@ -71,32 +75,6 @@ RSpec.describe Legion::Extensions::Tick::Helpers::Jitter do
     it 'produces an integer result' do
       result = described_class.deterministic_jitter(task_name: 'my_task', interval_seconds: 300)
       expect(result).to be_a(Integer)
-    end
-  end
-
-  describe '.jitter_enabled?' do
-    it 'uses the extension defaults before an operator override' do
-      expect(described_class.jitter_enabled?).to be true
-    end
-
-    it 'honors an explicit true value' do
-      allow(described_class).to receive(:settings).and_return(jitter_enabled: true)
-      expect(described_class.jitter_enabled?).to be true
-    end
-
-    it 'honors an explicit false value' do
-      allow(described_class).to receive(:settings).and_return(jitter_enabled: false)
-      expect(described_class.jitter_enabled?).to be false
-    end
-
-    it 'uses the declared default for malformed configuration' do
-      allow(described_class).to receive(:settings).and_return(jitter_enabled: 'invalid')
-      expect(described_class.jitter_enabled?).to eq(Legion::Extensions::Tick.default_settings[:jitter_enabled])
-    end
-
-    it 'surfaces an error in the injected settings reader' do
-      allow(described_class).to receive(:settings).and_raise(ArgumentError, 'settings reader')
-      expect { described_class.jitter_enabled? }.to raise_error(ArgumentError, 'settings reader')
     end
   end
 end

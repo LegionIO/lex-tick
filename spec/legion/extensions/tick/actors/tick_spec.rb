@@ -33,8 +33,9 @@ RSpec.describe Legion::Extensions::Tick::Actor::Tick do
     expect(runner.definition_for(:heartbeat)).to include(remote_invocable: false, mcp_exposed: false)
   end
 
-  it 'uses standalone settings when only the GAIA settings namespace is loaded' do
+  it 'uses the standalone runner when only the GAIA settings namespace is loaded' do
     stub_const('Legion::Gaia', Module.new)
+    expect(runner.heartbeat).to eq(success: true, status: :standalone)
     timer_settings[:heartbeat_interval] = 2.75
     expect(actor.time).to eq(2.75)
   end
@@ -57,12 +58,13 @@ RSpec.describe Legion::Extensions::Tick::Actor::Tick do
 
     before do
       stub_const('Legion::Gaia', Module.new)
-      allow(Legion::Gaia).to receive_messages(started?: true, router_mode?: false, settings: { heartbeat_interval: 0.125 })
+      allow(Legion::Gaia).to receive_messages(started?: true, router_mode?: false)
       allow(Legion::Gaia).to receive(:heartbeat).with(no_args).and_return({ mode: :sentinel })
     end
 
-    it 'uses the agent interval and keeps normal ticks free of Executive tasks' do
-      timer_settings[:heartbeat_interval] = 3.0
+    it 'uses Tick cadence with GAIA running and keeps normal ticks free of Executive tasks' do
+      timer_settings[:heartbeat_interval] = 0.125
+      expect(Legion::Gaia).not_to receive(:settings)
       expect(actor.time).to eq(0.125)
       expect(Legion::Dispatch).not_to receive(:submit)
       expect(Legion::Gaia).to receive(:heartbeat).with(no_args).once
@@ -73,7 +75,7 @@ RSpec.describe Legion::Extensions::Tick::Actor::Tick do
       queue = []
       target = goals
       allow(Legion::Gaia).to receive(:heartbeat) do |&idle|
-        idle.call(**job)
+        idle.call(**job, identity: 'reader', context: { trace: 'private' })
         { mode: :dormant, identity: 'reader', results: { content: 'not task data' } }
       end
       allow(Legion::Dispatch).to receive(:submit) { |&operation| queue << operation }
@@ -132,6 +134,12 @@ RSpec.describe Legion::Extensions::Tick::Actor::Tick do
       expect(runner.heartbeat).to include(status: :standalone)
     end
 
+    it 'reports a rejected GAIA tick without submitting an Executive job' do
+      allow(Legion::Gaia).to receive(:heartbeat).and_return(error: :contained)
+      expect(Legion::Dispatch).not_to receive(:submit)
+      expect(runner.heartbeat).to eq(success: false, status: :contained)
+    end
+
     it 'does not hide the original heartbeat exception' do
       error = NoMethodError.new('missing callback')
       allow(Legion::Gaia).to receive(:heartbeat).and_raise(error)
@@ -139,11 +147,32 @@ RSpec.describe Legion::Extensions::Tick::Actor::Tick do
     end
   end
 
-  it 'uses a positive settings default for invalid standalone intervals' do
-    [0, -3, nil, 'bad', Float::NAN, Float::INFINITY].each do |value|
+  it 'rejects invalid intervals before scheduling a timer' do
+    [nil, false, 0, -1, -3, 'bad', Float::NAN, Float::INFINITY, -Float::INFINITY, 10**500].each do |value|
       timer_settings[:heartbeat_interval] = value
-      expect(described_class.new.time).to eq(Legion::Extensions::Tick.default_settings[:heartbeat_interval])
+      expect { described_class.new }.to raise_error(ArgumentError, /heartbeat_interval/)
     end
+  end
+
+  it 'validates fractional seconds and explicit jitter at startup' do
+    timer_settings.merge!(heartbeat_interval: '2.75', jitter_enabled: true)
+    expect(Legion::Extensions::Tick::Helpers::Jitter).to receive(:deterministic_jitter)
+      .with(task_name: described_class.name, interval_seconds: 2.75).and_call_original
+    expect(actor.schedule).to eq(interval: 2.75, delay: 0)
+  end
+
+  it 'rejects a malformed jitter switch instead of guessing whether to delay' do
+    [nil, 0, 'invalid', 'false'].each do |value|
+      timer_settings[:jitter_enabled] = value
+      expect { described_class.new }.to raise_error(ArgumentError, /jitter_enabled/)
+    end
+  end
+
+  it 'surfaces a failure in the injected settings reader before scheduling' do
+    timer = described_class.allocate
+    allow(timer).to receive(:settings).and_raise(ArgumentError, 'settings reader')
+    expect { timer.send(:initialize) }.to raise_error(ArgumentError, 'settings reader')
+    expect(timer.schedule).to be_nil
   end
 
   it 'uses the Every delay hook for positive initial jitter without sleeping during boot' do

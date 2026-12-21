@@ -6,7 +6,7 @@ Atomic cognitive processing cycle for brain-modeled agentic AI. Implements 16 de
 
 Tick schedules bounded phase handlers. Registering a handler by itself does not schedule its phase.
 
-LegionIO starts one `Every` actor, `Tick::Actor::Tick`. Its matching runner executes
+LegionIO starts one `Every` actor, `Legion::Extensions::Tick::Actor::Tick`. Its matching runner executes
 `heartbeat`. A running GAIA drains input and reports whether an idle tick has due work.
 Otherwise Tick can run the standalone orchestrator. Cortex disables the timer when it owns scheduling.
 
@@ -30,27 +30,29 @@ the tick number and mode, then propagate with their original backtrace.
 ### Timer settings
 
 Intervals use seconds. The actor reads cadence and initial jitter at startup.
-Reload the host to apply new timer settings. When GAIA is running as an agent,
-its interval takes precedence over the standalone setting.
+Reload the host to apply new timer settings. Move any custom GAIA heartbeat
+interval to `extensions.tick.heartbeat_interval`. The same timer serves both
+running agents and standalone orchestration.
 
 | Setting | Default | Effect |
 | --- | ---: | --- |
-| `gaia.heartbeat_interval` | 1 | Cadence of a running agent. |
-| `extensions.tick.heartbeat_interval` | 1 | Standalone cadence. |
+| `extensions.tick.enabled` | true | Allow Tick to start its timer unless Cortex owns scheduling. |
+| `extensions.tick.heartbeat_interval` | 1 | Positive, finite cadence in seconds, including fractional values. |
 | `extensions.tick.jitter_enabled` | true | Allow a deterministic initial heartbeat delay. |
 | `extensions.tick.jitter_ratio` | 0.1 | Fraction of the interval used to bound the initial delay, from 0 to 1. |
 | `extensions.tick.jitter_cap` | 900 | Maximum delay window, an integer from 1 to 900 seconds. |
 
 Tick computes a stable whole-second offset below the smaller of the fractional
-window and the cap. A window under one second gives zero delay. An invalid
-interval or enable flag retains the existing default. An invalid jitter ratio
-or cap raises `ArgumentError` before the timer starts when jitter is enabled.
+window and the cap. A window under one second gives zero delay. Invalid intervals
+and non-boolean jitter switches raise `ArgumentError` before scheduling. Tick
+also checks the ratio and cap when jitter is enabled.
 
 ### Live operating settings
 
-Set any subset of the following keys under `extensions.tick`. Each automatic
-tick takes a single validated snapshot before updating its counter or timestamps.
-Changes apply on the next tick, including for an existing standalone client.
+Set any subset of the following keys under `extensions.tick`. Tick registers
+defaults with the settings loader when the extension or client loads. Each
+automatic tick validates the current settings before updating its counter or
+timestamps. Changes apply on the next tick, including for a standalone client.
 Direct calls to `evaluate_mode_transition` also use the current settings. Emergency
 promotion bypasses the ordinary timing policy.
 
@@ -233,8 +235,10 @@ client.evaluate_mode_transition(
 )
 ```
 
-The result preserves supplied `identity`, `conversation_id` and `exchange_id`.
-Other caller context is passed only to the handlers.
+Each runner reports `success`. For a successful tick, inspect the individual
+phase results to find deferred or incomplete work. The result preserves any
+supplied `identity`, `conversation_id` and `exchange_id`. Other caller context
+reaches only the handlers. Tick supplies each handler's state and prior results.
 
 ## State Object
 

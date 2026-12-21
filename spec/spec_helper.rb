@@ -4,13 +4,13 @@ require 'bundler/setup'
 require 'legion/logging'
 require 'legion/settings'
 
+# Keep standalone and child-process fixtures independent of DNS discovery.
+ENV['LEGION_DNS_BOOTSTRAP'] = 'false'
 Legion::Settings.load
 Legion::Logging.setup(log_file: '/dev/null', level: 'fatal')
 
 require_relative 'support/tick_host'
 require 'legion/extensions/tick'
-
-Legion::Settings[:extensions][:tick] = Legion::Extensions::Tick.default_settings
 
 RSpec.configure do |config|
   config.example_status_persistence_file_path = '.rspec_status'

@@ -1,8 +1,5 @@
 # frozen_string_literal: true
 
-require 'legion/settings'
-require 'legion/settings/helper'
-require 'legion/settings/deep_merge'
 require 'legion/extensions/tick/settings'
 
 module Legion
@@ -10,41 +7,25 @@ module Legion
     module Tick
       module Helpers
         module Timing
-          extend Legion::Settings::Helper
-
           WINDOWS = %i[active_timeout sentinel_timeout dream_idle_threshold sentinel_to_dream_threshold dream_backoff_interval].freeze
 
-          # Standalone clients can run before discovery installs defaults.
-          # Freeze only the copied policy, never the operator's settings.
-          def self.current(**)
-            defaults = Legion::Extensions::Tick.default_settings
-            configured = settings
-            raise ArgumentError, 'extensions.tick must be a hash' unless configured.is_a?(Hash)
+          def self.validate!(settings:, **)
+            raise ArgumentError, 'extensions.tick must be a hash' unless settings.is_a?(Hash)
 
-            policy = Legion::Settings::DeepMerge.merge_defaults(defaults: defaults, settings: configured)
             WINDOWS.each do |key|
-              value = policy[key]
-              raise ArgumentError, "tick.#{key} must be positive finite seconds" unless seconds?(value: value)
+              raise ArgumentError, "tick.#{key} must be positive finite seconds" unless seconds?(value: settings[key])
             end
 
-            threshold = policy[:high_salience_threshold]
-            raise ArgumentError, 'tick.high_salience_threshold must be a fraction' unless fraction?(value: threshold)
+            raise ArgumentError, 'tick.high_salience_threshold must be a fraction' unless fraction?(value: settings[:high_salience_threshold])
 
-            mode_history_limit(timing: policy)
-            validate_budgets!(budgets: policy[:tick_budgets], ceilings: defaults[:tick_budgets])
-            policy[:tick_budgets].freeze
-            policy.freeze
+            validate_history_limit!(limit: settings[:mode_history_limit])
+            validate_budgets!(budgets: settings[:tick_budgets])
+            true
           end
 
-          # Direct state changes and emergencies only need the retention policy.
-          def self.mode_history_limit(timing: nil, **)
-            config = timing || settings
-            raise ArgumentError, 'extensions.tick must be a hash' unless config.is_a?(Hash)
-
-            limit = config.fetch(:mode_history_limit) { Legion::Extensions::Tick.default_settings[:mode_history_limit] }
+          # Direct state changes and emergencies only need the retention limit.
+          def self.validate_history_limit!(limit:, **)
             raise ArgumentError, 'tick.mode_history_limit must be a positive integer' unless limit.is_a?(Integer) && limit.positive?
-
-            limit
           end
 
           # Calculate the target without changing the timestamps or consuming
@@ -74,7 +55,8 @@ module Legion
             Float::INFINITY
           end
 
-          def self.validate_budgets!(budgets:, ceilings:, **)
+          def self.validate_budgets!(budgets:, **)
+            ceilings = Legion::Extensions::Tick::TICK_BUDGET_CEILINGS
             raise ArgumentError, 'tick.tick_budgets must be a hash keyed by tick mode' unless budgets.is_a?(Hash) && (budgets.keys - ceilings.keys).empty?
 
             ceilings.each do |mode, maximum|

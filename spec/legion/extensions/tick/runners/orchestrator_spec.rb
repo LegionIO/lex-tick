@@ -11,10 +11,32 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator do
     allow(Process).to receive(:clock_gettime).with(Process::CLOCK_MONOTONIC) { clock += seconds }
   end
 
-  describe '.remote_invocable?' do
-    it 'returns false to prevent remote dispatch' do
-      expect(described_class.remote_invocable?).to be false
+  it 'declares local, non-tool contracts for the complete runner surface' do
+    expect(described_class.public_instance_methods(false)).to contain_exactly(
+      :execute_tick, :evaluate_mode_transition, :idle_transition, :tick_status, :set_mode
+    )
+    described_class.public_instance_methods(false).each do |name|
+      definition = described_class.definition_for(name)
+      expect(definition).to include(remote_invocable: false, mcp_exposed: false)
+      expect(definition[:outputs]).to include(success: { type: :boolean })
     end
+    expect(described_class.definition_for(:set_mode)[:inputs]).to include(mode: { type: :symbol, required: true })
+    expect(described_class.definition_for(:idle_transition)[:outputs]).to include(due: { type: :boolean }, mode: { type: :symbol })
+  end
+
+  it 'returns an explicit success flag on all normal runner results' do
+    expect(client.execute_tick(trace: 'example')).to include(success: true)
+    expect(client.evaluate_mode_transition).to include(success: true, transitioned: false)
+    expect(client.evaluate_mode_transition(signals: [{ salience: 0.25 }])).to include(success: true, transitioned: true)
+    expect(client.set_mode(mode: :dormant)).to eq(success: true, mode: :dormant)
+    expect(client.idle_transition).to include(success: true)
+    expect(client.tick_status).to include(success: true)
+  end
+
+  it 'blocks remote subscriptions and keeps exposure predicates out of the runner catalog' do
+    expect(Legion::Extensions::Tick.remote_invocable?).to be(false)
+    expect(Legion::Extensions::Tick.mcp_tools?).to be(false)
+    expect(described_class.methods(false)).to be_empty
   end
 
   describe '#idle_transition' do
@@ -23,20 +45,27 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator do
       started = now
       timing = Legion::Extensions::Tick.default_settings
       allow(Time).to receive(:now) { now }
-      expect(client.idle_transition).to eq(due: false, mode: :dormant)
+      expect(client.idle_transition).to eq(success: true, due: false, mode: :dormant)
       client.execute_tick(signals: [{ source_type: :human_direct }])
-      expect(client.idle_transition).to eq(due: false, mode: :full_active)
+      expect(client.idle_transition).to eq(success: true, due: false, mode: :full_active)
       now = started + timing[:active_timeout]
-      expect(client.idle_transition).to eq(due: true, mode: :sentinel)
+      expect(client.idle_transition).to eq(success: true, due: true, mode: :sentinel)
       expect(client.tick_status).to include(tick_count: 1, mode: :full_active)
       expect(client.execute_tick[:mode]).to eq(:sentinel)
       expect(client.idle_transition[:due]).to be(false)
       now = started + timing[:sentinel_to_dream_threshold]
-      expect(client.idle_transition).to eq(due: true, mode: :dormant_active)
+      expect(client.idle_transition).to eq(success: true, due: true, mode: :dormant_active)
       expect(client.execute_tick[:phases_scheduled]).to include(:dream_narration)
       expect(client.idle_transition[:due]).to be(false)
       now += timing[:dream_backoff_interval]
       expect(client.idle_transition[:due]).to be(true)
+    end
+
+    it 'predicts the same demotion as execution when an active client has no prior signal history' do
+      active = Legion::Extensions::Tick::Client.new(mode: :full_active)
+      expect(active.idle_transition).to eq(success: true, due: true, mode: :sentinel)
+      expect(active.tick_status).to include(mode: :full_active, tick_count: 0)
+      expect(active.execute_tick).to include(mode: :sentinel, tick_number: 1)
     end
 
     it 'leaves a forced dream available to execute exactly once' do
@@ -97,6 +126,15 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator do
       )
 
       expect(seen).to eq([{ identity: 'partner-1' }])
+    end
+
+    it 'keeps supplied context from replacing the running state and earlier phase results' do
+      handler = lambda do |state:, prior_results:, **|
+        expect(state).to equal(client.send(:tick_state))
+        expect(prior_results).to be_empty
+        { status: :completed }
+      end
+      client.execute_tick(phase_handlers: { memory_consolidation: handler }, state: :foreign, prior_results: { forged: true })
     end
 
     it 'reports no_handler for unhandled phases' do
@@ -271,7 +309,7 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator do
   end
 
   describe 'live operating settings' do
-    let(:policy) { {} }
+    let(:policy) { Legion::Extensions::Tick.default_settings }
 
     around do |example|
       previous = Legion::Settings[:extensions][:tick]
@@ -282,13 +320,25 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator do
     end
 
     it 'uses one settings snapshot for signal tracking, promotion and the tick budget' do
-      policy.merge!(high_salience_threshold: 0.9, tick_budgets: { full_active: 0.1 })
-      expect(Legion::Extensions::Tick::Helpers::Timing).to receive(:current).once.and_call_original
+      policy[:high_salience_threshold] = 0.9
+      policy[:tick_budgets][:full_active] = 0.1
+      expect(client.send(:tick_state)).to receive(:settings).once.and_call_original
       advance_clock_by(seconds: 0.2)
       result = client.execute_tick(signals: [{ salience: 0.9 }], tick_budgets: { full_active: 5.0 })
       expect(result).to include(mode: :full_active, phases_executed: [])
       expect(result[:phases_skipped]).to eq(Legion::Extensions::Tick::Helpers::Constants::PHASES)
       expect(client.tick_status[:last_high_salience_at]).to be_a(Time)
+    end
+
+    it 'reads the Tick scope on a foreign runner host and does not modify its settings' do
+      host = Object.new.extend(described_class)
+      allow(host).to receive(:settings).and_raise('wrong receiver')
+      Legion::Settings.with_overlay({ extensions: { tick: { high_salience_threshold: 0.95, tick_budgets: { sentinel: 0.1 } } } }) do
+        advance_clock_by(seconds: 0.2)
+        expect(host.execute_tick(signals: [{ salience: 0.9 }])).to include(mode: :sentinel, phases_executed: [])
+      end
+      expect(host.execute_tick(signals: [{ salience: 0.9 }])).to include(mode: :full_active)
+      expect(policy).to eq(Legion::Extensions::Tick.default_settings)
     end
 
     it 'honors changes to thresholds and active cooldowns between ticks on the same client' do
@@ -337,7 +387,7 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator do
     it 'uses the configured budget for every mode, including a forced dream' do
       advance_clock_by(seconds: 0.1)
       Legion::Extensions::Tick::Helpers::Constants::MODES.each do |mode|
-        policy[:tick_budgets] = { mode => 0.05 }
+        policy[:tick_budgets][mode] = 0.05
         client.set_mode(mode: mode)
         result = client.execute_tick
         expect(result[:phases_executed]).to be_empty
@@ -351,7 +401,7 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator do
       policy[:active_timeout] = 0
       expect { client.execute_tick(signals: [{ source_type: :human_direct }]) }.to raise_error(ArgumentError, /active_timeout/)
       expect(client.tick_status).to eq(snapshot)
-      policy.clear
+      policy.replace(Legion::Extensions::Tick.default_settings)
       expect(client.execute_tick(signals: [{ source_type: :human_direct }])[:mode]).to eq(:dormant)
     end
 
@@ -370,7 +420,7 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator do
     end
 
     it 'retains emergency promotion without consulting the ordinary timing policy' do
-      policy[:tick_budgets] = { dormant: 99 }
+      policy[:tick_budgets][:dormant] = 99
       expect(client.evaluate_mode_transition(emergency: :extinction_protocol)).to include(new_mode: :full_active, reason: :emergency)
     end
   end

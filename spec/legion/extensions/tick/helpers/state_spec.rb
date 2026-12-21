@@ -39,6 +39,14 @@ RSpec.describe Legion::Extensions::Tick::Helpers::State do
       expect(state.last_high_salience_at).to eq(state.last_signal_at)
     end
 
+    it 'rejects invalid salience thresholds before updating the signal history' do
+      Legion::Settings.with_overlay({ extensions: { tick: { high_salience_threshold: -0.1 } } }) do
+        expect { state.record_signal(salience: 0.8) }.to raise_error(ArgumentError, /high_salience_threshold/)
+      end
+      expect(state.last_signal_at).to be_nil
+      expect(state.last_high_salience_at).to be_nil
+    end
+
     it 'updates last_high_salience_at for human direct signals' do
       state.record_signal(salience: 0.3, source_type: :human_direct)
       expect(state.last_high_salience_at).not_to be_nil
@@ -87,6 +95,12 @@ RSpec.describe Legion::Extensions::Tick::Helpers::State do
     it 'changes mode' do
       state.transition_to(new_mode: :sentinel)
       expect(state.mode).to eq(:sentinel)
+    end
+
+    it 'rejects an unknown mode before recording it' do
+      expect { state.transition_to(new_mode: :unknown) }.to raise_error(ArgumentError, /tick mode/)
+      expect(state.mode).to eq(:dormant)
+      expect(state.mode_history.size).to eq(1)
     end
 
     it 'tracks mode history' do

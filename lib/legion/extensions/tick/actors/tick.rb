@@ -1,7 +1,6 @@
 # frozen_string_literal: true
 
 require 'legion/extensions/tick'
-require 'legion/extensions/tick/helpers/heartbeat'
 
 module Legion
   module Extensions
@@ -13,21 +12,20 @@ module Legion
           remote_invocable false
 
           def initialize(**)
-            return unless self.class.enabled && settings[:enabled] != false
+            return unless self.class.enabled && settings[:enabled]
             return if Legion::Extensions.const_defined?(:Cortex, false)
 
-            interval = if Legion::Extensions::Tick::Helpers::Heartbeat.agent?
-                         Legion::Gaia.settings[:heartbeat_interval]
-                       else
-                         settings[:heartbeat_interval]
-                       end
-            seconds = Float(interval, exception: false)
-            @interval = seconds&.finite? && seconds.positive? ? seconds : Legion::Extensions::Tick.default_settings[:heartbeat_interval]
+            @interval = Float(settings[:heartbeat_interval], exception: false)
+            raise ArgumentError, 'tick.heartbeat_interval must be positive finite seconds' unless @interval&.finite? && @interval.positive?
+
             # Validate the initial offset before Every creates its timer.
-            @delay = if Legion::Extensions::Tick::Helpers::Jitter.jitter_enabled?
+            @delay = case settings[:jitter_enabled]
+                     when true
                        Legion::Extensions::Tick::Helpers::Jitter.deterministic_jitter(task_name: self.class.name, interval_seconds: @interval)
-                     else
+                     when false
                        0
+                     else
+                       raise ArgumentError, 'tick.jitter_enabled must be a boolean'
                      end
             @active = true
             super

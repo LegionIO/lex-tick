@@ -1,7 +1,5 @@
 # frozen_string_literal: true
 
-require 'legion/extensions/tick/helpers/timing'
-
 module Legion
   module Extensions
     module Tick
@@ -85,11 +83,6 @@ module Legion
 
             unsupported = phases - OPTIONAL_PHASES.keys
             raise ArgumentError, 'unsupported optional phases' unless unsupported.empty?
-          end
-
-          def tick_budget(mode:, **)
-            budgets = Legion::Extensions::Tick::Helpers::Timing.current[:tick_budgets]
-            budgets.fetch(mode, budgets[:full_active])
           end
         end
       end

@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'legion/extensions/tick/helpers/constants'
 require 'legion/extensions/tick/helpers/timing'
 
 module Legion
@@ -7,10 +8,16 @@ module Legion
     module Tick
       module Helpers
         class State
+          # The orchestrator can be mixed into a client or a GAIA runner host.
+          # This receiver always belongs to the Tick extension.
+          include Legion::Settings::Helper
+
           attr_reader :mode, :tick_count, :last_signal_at, :last_high_salience_at, :last_dream_completed_at,
                       :last_dream_deferred_at, :phase_results, :current_phase, :mode_history
 
           def initialize(mode: :dormant, **)
+            raise ArgumentError, 'invalid tick mode' unless Legion::Extensions::Tick::Helpers::Constants::MODES.include?(mode)
+
             @mode = mode
             @tick_count = 0
             @last_signal_at = nil
@@ -23,7 +30,9 @@ module Legion
           end
 
           def record_signal(salience: 0.0, source_type: nil, **)
-            threshold = Legion::Extensions::Tick::Helpers::Timing.current[:high_salience_threshold]
+            threshold = settings[:high_salience_threshold]
+            raise ArgumentError, 'tick.high_salience_threshold must be a fraction' unless Legion::Extensions::Tick::Helpers::Timing.fraction?(value: threshold)
+
             record_activity(high_salience: source_type == :human_direct || salience >= threshold)
           end
 
@@ -38,19 +47,21 @@ module Legion
             @phase_results[phase] = result
           end
 
-          def increment_tick
+          def increment_tick(**)
             @tick_count += 1
             @phase_results = {}
             @current_phase = nil
           end
 
-          def transition_to(new_mode:, timing: nil, **)
+          def transition_to(new_mode:, history_limit: settings[:mode_history_limit], **)
             return if new_mode == @mode
 
-            limit = Legion::Extensions::Tick::Helpers::Timing.mode_history_limit(timing: timing)
+            raise ArgumentError, 'invalid tick mode' unless Legion::Extensions::Tick::Helpers::Constants::MODES.include?(new_mode)
+
+            Legion::Extensions::Tick::Helpers::Timing.validate_history_limit!(limit: history_limit)
             @mode = new_mode
             @mode_history << { mode: new_mode, at: Time.now.utc }
-            excess = @mode_history.size - limit
+            excess = @mode_history.size - history_limit
             @mode_history.shift(excess) if excess.positive?
           end
 
@@ -62,19 +73,19 @@ module Legion
             @last_dream_deferred_at = Time.now.utc
           end
 
-          def seconds_since_signal
+          def seconds_since_signal(**)
             return 0.0 unless @last_signal_at
 
             Time.now.utc - @last_signal_at
           end
 
-          def seconds_since_high_salience
+          def seconds_since_high_salience(**)
             return 0.0 unless @last_high_salience_at
 
             Time.now.utc - @last_high_salience_at
           end
 
-          def seconds_since_dream_completed
+          def seconds_since_dream_completed(**)
             return Float::INFINITY unless @last_dream_completed_at
 
             Time.now.utc - @last_dream_completed_at
