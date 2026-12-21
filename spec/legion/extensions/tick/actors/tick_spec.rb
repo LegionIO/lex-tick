@@ -50,6 +50,35 @@ RSpec.describe Legion::Extensions::Tick::Actor::Tick do
     timer_settings[:enabled] = false
     expect(actor).not_to be_enabled
     expect(actor.schedule).to be_nil
+    timer_settings[:enabled] = true
+    expect { |fire| actor.runner(&fire) }.not_to yield_control
+  end
+
+  it 'skips queued callbacks while disabled and resumes on the same timer when enabled' do
+    schedule = actor.schedule
+    expect(actor).to be_active
+    Legion::Settings.with_overlay({ extensions: { tick: { enabled: false } } }) do
+      expect(actor).not_to be_enabled
+      expect { |fire| actor.runner(&fire) }.not_to yield_control
+    end
+    expect(actor.schedule).to equal(schedule)
+    expect { |fire| actor.runner(&fire) }.to yield_with_args(:heartbeat)
+  end
+
+  it 'requires a boolean true to enable the heartbeat' do
+    [nil, 'false', 0].each do |value|
+      timer_settings[:enabled] = value
+      expect(described_class.new.schedule).to be_nil
+    end
+  end
+
+  it 'keeps a cancellation effective when the extension is enabled again' do
+    expect(actor).to be_active
+    timer_settings[:enabled] = false
+    actor.cancel
+    timer_settings[:enabled] = true
+    expect(actor).not_to be_active
+    expect { |fire| actor.runner(&fire) }.not_to yield_control
   end
 
   context 'with a GAIA host' do

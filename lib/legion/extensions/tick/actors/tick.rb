@@ -12,7 +12,7 @@ module Legion
           remote_invocable false
 
           def initialize(**)
-            return unless self.class.enabled && settings[:enabled]
+            return unless self.class.enabled && settings[:enabled] == true
             return if Legion::Extensions.const_defined?(:Cortex, false)
 
             @interval = Float(settings[:heartbeat_interval], exception: false)
@@ -31,10 +31,10 @@ module Legion
             super
           end
 
-          def active?(**) = @active == true
+          def active?(**) = @active == true && self.class.enabled && settings[:enabled] == true
           alias enabled? active?
 
-          # Every may already have enqueued the first callback when cancelled.
+          # Every may already have enqueued a callback before disable or cancel.
           def runner(**)
             super() if active?
           end

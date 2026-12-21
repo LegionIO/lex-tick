@@ -30,17 +30,22 @@ the tick number and mode, then propagate with their original backtrace.
 ### Timer settings
 
 Intervals use seconds. The actor reads cadence and initial jitter at startup.
-Reload the host to apply new timer settings. Move any custom GAIA heartbeat
+Reload the host to apply changes to those settings. Move any custom GAIA heartbeat
 interval to `extensions.tick.heartbeat_interval`. The same timer serves both
 running agents and standalone orchestration.
 
 | Setting | Default | Effect |
 | --- | ---: | --- |
-| `extensions.tick.enabled` | true | Allow Tick to start its timer unless Cortex owns scheduling. |
+| `extensions.tick.enabled` | true | Allow Tick to start its timer unless Cortex owns scheduling. Each callback also checks this flag. |
 | `extensions.tick.heartbeat_interval` | 1 | Positive, finite cadence in seconds, including fractional values. |
 | `extensions.tick.jitter_enabled` | true | Allow a deterministic initial heartbeat delay. |
 | `extensions.tick.jitter_ratio` | 0.1 | Fraction of the interval used to bound the initial delay, from 0 to 1. |
 | `extensions.tick.jitter_cap` | 900 | Maximum delay window, an integer from 1 to 900 seconds. |
+
+Set `enabled` to `false` to pause an existing timer's work. Setting it back to
+`true` lets that timer resume. A disabled extension at startup has no timer,
+and a cancelled timer stays stopped. Both cases require a host reload to start
+a new timer.
 
 Tick computes a stable whole-second offset below the smaller of the fractional
 window and the cap. A window under one second gives zero delay. Invalid intervals
