@@ -149,26 +149,80 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator, 'idle clock reco
       expect(host.acknowledge_dream(tick_number: tick) { true }).to include(success: true)
     end
 
-    it 'keeps the same tick reserved during storage without locking readers or a second host' do
+    it 'rejects a durable write before the first signal without consuming an otherwise valid receipt' do
+      tick = scoped_tick.fetch(:tick_number)
+      result = host.acknowledge_dream(tick_number: tick) { raise 'no clock to save' }
+      expect(result).to eq(success: false, reason: :journal_rejected)
+      expect(host.awaiting_dream?(tick_number: tick)).to be(true)
+      expect(host.acknowledge_dream(tick_number: tick)).to eq(success: true, status: :completed)
+    end
+
+    it 'accepts fresh signals on the same host during storage and preserves the original journal success' do
       host.execute_tick(signals: [{ source_type: :human_direct }])
       tick = scoped_tick.fetch(:tick_number)
       competing = nil
       signal = Queue.new
       result = host.acknowledge_dream(tick_number: tick) do |clock|
         expect(host.awaiting_dream?(tick_number: tick)).to be(true)
+        allow(Time).to receive(:now).and_return(start + 10)
         competing = Thread.new do
           signal << host.acknowledge_dream(tick_number: tick) { raise 'duplicate write' }
-          host.execute_tick
+          signal << host.execute_tick(signals: [{ source_type: :human_direct }])
         end
         expect(signal.pop(timeout: 2)).to include(success: false)
+        expect(signal.pop(timeout: 2)).to include(tick_number: tick + 1, mode: :full_active)
         expect(client.execute_tick).to include(tick_number: 1)
-        expect(host.tick_status.fetch(:tick_count)).to eq(tick)
+        expect(host.awaiting_dream?(tick_number: tick)).to be(false)
+        expect(host.tick_status.fetch(:tick_count)).to eq(tick + 1)
         expect(host.idle_clock).not_to eq(clock)
         true
       end
       expect(result).to include(success: true)
-      expect(competing.value).to include(tick_number: tick + 1)
-      expect(host.idle_clock).to include(last_dream_completed_at: micros)
+      competing.value
+      expect(host.idle_clock).to eq(clock.merge(last_dream_completed_at: micros, last_signal_at: micros + 10_000_000,
+                                                last_high_salience_at: micros + 10_000_000))
+    end
+
+    it 'keeps a newer review pending after its predecessor commits and retries only that newer review' do
+      host.execute_tick(signals: [{ source_type: :human_direct }])
+      tick = scoped_tick.fetch(:tick_number)
+      updated = Queue.new
+      worker = nil
+      result = host.acknowledge_dream(tick_number: tick) do
+        allow(Time).to receive(:now).and_return(start + 10)
+        worker = Thread.new { updated << scoped_tick.fetch(:tick_number) }
+        expect(updated.pop(timeout: 2)).to eq(tick + 1)
+        true
+      end
+      worker.value
+      expect(result).to include(success: true)
+      expect(host.idle_clock).to include(last_dream_completed_at: micros, last_dream_deferred_at: micros + 10_000_000)
+      expect(host.acknowledge_dream(tick_number: tick)).to include(success: false)
+      expect(host.awaiting_dream?(tick_number: tick + 1)).to be(true)
+      expect(host.acknowledge_dream(tick_number: tick + 1) do |projected|
+        expect(projected).to include(last_dream_deferred_at: nil, last_dream_completed_at: micros + 10_000_000)
+        true
+      end).to include(success: true)
+      expect(host.idle_clock).to include(last_dream_deferred_at: nil, last_dream_completed_at: micros + 10_000_000)
+    end
+
+    it 'keeps the newer success when two journals finish out of order' do
+      host.execute_tick(signals: [{ source_type: :human_direct }])
+      tick = scoped_tick.fetch(:tick_number)
+      finished = Queue.new
+      worker = nil
+      result = host.acknowledge_dream(tick_number: tick) do
+        allow(Time).to receive(:now).and_return(start + 15)
+        worker = Thread.new do
+          newer = scoped_tick.fetch(:tick_number)
+          finished << host.acknowledge_dream(tick_number: newer) { true }
+        end
+        expect(finished.pop(timeout: 2)).to include(success: true)
+        true
+      end
+      worker.value
+      expect(result).to include(success: true)
+      expect(host.idle_clock).to include(last_dream_deferred_at: nil, last_dream_completed_at: micros + 15_000_000)
     end
 
     it 'refuses a recursive mode change during a journal commit and releases the reservation on failure' do

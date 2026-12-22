@@ -204,6 +204,45 @@ RSpec.describe Legion::Extensions::Tick::Actor::Tick do
       expect(releases).to eq([:released])
     end
 
+    it 'revokes only the callback belonging to the departing host' do
+      original = binding_helper.operation
+      replacement = -> { {} }
+      binding_helper.operation = replacement
+      expect(binding_helper.unbind!(operation: original)).to be(false)
+      expect(binding_helper.operation).to equal(replacement)
+      expect(binding_helper.unbind!(operation: replacement)).to be(true)
+      expect(binding_helper.unbind!(operation: replacement)).to be(false)
+      expect(binding_helper.unbind!(operation: nil)).to be(false)
+      expect(binding_helper.operation).to be_nil
+    end
+
+    it 'drops a queued handoff even if another boot reinstalls the original callable' do
+      goals
+      operation = binding_helper.operation
+      tasks = []
+      released = []
+      allow(Legion::Dispatch).to receive(:submit) { |&work| tasks << work }
+      expect(Legion::Ingress).not_to receive(:run)
+      receipt = binding_helper.submit_work(operation: operation, release: -> { released << true }, **job)
+      expect(receipt).to include(status: :queued)
+      expect(binding_helper.unbind!(operation: operation)).to be(true)
+      binding_helper.operation = operation
+      tasks.fetch(0).call
+      expect(released).to eq([true])
+    end
+
+    it 'releases a failed synchronous dispatch once and preserves its error' do
+      goals
+      released = []
+      failure = IOError.new('synchronous worker failed')
+      allow(Legion::Dispatch).to receive(:submit).and_yield
+      allow(Legion::Ingress).to receive(:run).and_raise(failure)
+      expect do
+        binding_helper.submit_work(operation: binding_helper.operation, release: -> { released << true }, **job)
+      end.to(raise_error { |error| expect(error).to equal(failure) })
+      expect(released).to eq([true])
+    end
+
     it 'routes only an opaque dream reference to the fixed Language operation and never chains its result' do
       target = stub_const('Legion::Extensions::Agentic::Language::Runners::Dream', Module.new)
       queue = []

@@ -40,8 +40,10 @@ module Legion
             accepted = tick_state.acknowledge_dream!(tick_number: tick_number) do |at, previous|
               next true unless block_given?
 
-              reason = :journal_rejected
               clock = idle_clock
+              next false unless awaiting_dream?(tick_number: tick_number)
+
+              reason = :journal_rejected
               next false unless clock
 
               timing = Legion::Extensions::Tick::Helpers::Timing

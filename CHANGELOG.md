@@ -2,6 +2,8 @@
 
 ## [0.1.22] - 2026-12-22
 ### Fixed
+- Keep the heartbeat responsive during journal storage. A completed write credits only its own review and preserves newer signals, retries and completions.
+- Revoke a departing host's heartbeat with `unbind!(operation:)`. Queued jobs check the original registration even when another boot reuses its callback. A worker that finishes or raises during submission releases its handoff once.
 - Let a dedicated host credit a scoped dream once, after the host rechecks its owner and records the journal. Skipped observations and delegated maintenance keep their own phase outcomes. Stale reviews, failed narration and missing acknowledgments retain deferred backoff.
 - Report a stale dream without exposing private context. Invalidate queued work when its host binding changes.
 - Keep the GAIA 0.10.0 heartbeat working during upgrades. A revoked binding cannot fall back to an older host.

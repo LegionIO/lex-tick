@@ -1,24 +1,38 @@
 # frozen_string_literal: true
 
+require 'concurrent/atomic/atomic_reference'
+
 module Legion
   module Extensions
     module Tick
       module Helpers
         module Heartbeat
-          @lock = Mutex.new
+          @registration = Concurrent::AtomicReference.new
 
           # Host binding only. No operation is exposed on the job receiver.
           class << self
             def operation(**)
-              # An explicit nil revokes a registration. Even after shutdown
-              # this process must never rediscover a detached host.
-              @lock.synchronize { return @operation if defined?(@operation) }
+              # An empty registration revokes legacy discovery permanently.
+              current = registration.get
+              return current[:operation] if current
+
               legacy = legacy_operation
-              @lock.synchronize { defined?(@operation) ? @operation : legacy }
+              current = registration.get
+              current ? current[:operation] : legacy
             end
 
             def operation=(callback)
-              @lock.synchronize { @operation = callback }
+              # A new registration invalidates queued work even if a host
+              # reinstalls the same callable on a subsequent boot.
+              registration.set({ operation: callback }.freeze)
+            end
+
+            def unbind!(operation:, **)
+              current = registration.get
+              return false unless operation && current && current[:operation].equal?(operation)
+
+              # A concurrent replacement owns a different registration.
+              registration.compare_and_set(current, {}.freeze)
             end
 
             # A scoped review requires the same live dispatcher as the timer.
@@ -33,7 +47,9 @@ module Legion
             # Keep the job on the agent's node. Dispatch owns the worker pool and
             # Ingress owns task execution, completion, and relationship handling.
             def submit_work(operation:, release:, operation_id: nil, kind: :goal, principal: nil, **job)
-              return { success: false, status: :unavailable } unless registered?(operation: operation)
+              handoff = Concurrent::AtomicReference.new(release)
+              current = registration.get
+              return { success: false, status: :unavailable } unless registered?(operation: operation, current: current)
               unless operation_id.is_a?(String) && operation_id.ascii_only? && operation_id.match?(/\A[0-9a-f]{64}\z/)
                 return { success: false, status: :invalid }
               end
@@ -47,7 +63,7 @@ module Legion
               return { success: false, status: :unavailable } unless target
 
               accepted = Legion::Dispatch.submit do
-                next unless registered?(operation: operation)
+                next unless registered?(operation: operation, current: current)
 
                 Legion::Ingress.run(
                   runner_class:  target,
@@ -59,19 +75,22 @@ module Legion
                   **(principal ? { principal: principal } : {})
                 )
               ensure
-                release&.call
+                handoff.get_and_set(nil)&.call
               end
               return { success: false, status: :rejected } unless accepted
 
               { success: true, status: :queued }
             ensure
-              release&.call unless accepted
+              # A worker may finish or raise before submit returns.
+              handoff.get_and_set(nil)&.call unless accepted
             end
 
             private
 
-            def registered?(operation:)
-              operation.respond_to?(:call) && operation.equal?(self.operation)
+            attr_reader :registration
+
+            def registered?(operation:, current: registration.get)
+              operation.respond_to?(:call) && operation.equal?(current&.fetch(:operation, nil)) && current.equal?(registration.get)
             end
 
             # The host may omit either extension. Only these two local

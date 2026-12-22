@@ -19,6 +19,11 @@ chain a subtask. The heartbeat returns `queued` after Dispatch accepts a submiss
 Runner owns task creation and reports the result. A replaced host invalidates queued work.
 Ticks with no due work create no task. The trigger has no HTTP route, subscription or model tool.
 
+Hosts install a fresh callable per boot using `Legion::Extensions::Tick::Helpers::Heartbeat.operation=`.
+On shutdown, call `Legion::Extensions::Tick::Helpers::Heartbeat.unbind!(operation: callback)`
+with that boot's callable. A delayed shutdown leaves a replacement host attached.
+Pending jobs verify the original registration again before entering Ingress.
+
 An authenticated owner can ask GAIA to review the selected project through
 `POST /api/gaia/dream`. GAIA checks the same idle clock, live grants and pending
 work as the timer. A due request uses Tick's existing local Language handoff.
@@ -45,6 +50,11 @@ clock that would follow a successful write. Return `true` only after the review,
 clock and any authorized work have committed together. A rejection or exception
 keeps deferred backoff. The block may inspect the host but must leave tick and
 mode changes to the scheduler.
+
+Use one scheduler per client. The scheduler can accept a new signal while journal
+storage runs. Each receipt admits one writer. A late success credits its own
+review and preserves newer activity, deferrals and completions. The storage
+owner must check the live scope and revision before writing the projected clock.
 Missing observations, delegated maintenance and private promotion exclusions keep
 their own phase statuses. A stale review returns `success: false` and
 `status: :stale_dream` from the heartbeat.
