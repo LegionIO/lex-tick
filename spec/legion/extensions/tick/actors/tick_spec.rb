@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require 'open3'
 require 'legion/extensions/tick/actors/tick'
 require 'legion/extensions/tick/runners/tick'
 
@@ -46,6 +47,35 @@ RSpec.describe Legion::Extensions::Tick::Actor::Tick do
     expect(actor.schedule).to be_nil
   end
 
+  it 'drains a pre-binding agent without lending it a dispatcher or reviving a detached host' do
+    script = <<~RUBY
+      require 'legion/extensions/tick/helpers/heartbeat'
+      endpoint = Legion::Extensions::Tick::Helpers::Heartbeat
+      abort 'missing standalone' if endpoint.operation
+      module Legion::Gaia
+        VERSION = '0.10.0'
+        def self.heartbeat(**) = block_given? ? :unsafe : :ticked
+        def self.started? = true
+        def self.router_mode? = true
+      end
+      host = Legion::Gaia
+      abort 'router ran' if endpoint.operation
+      host.define_singleton_method(:router_mode?) { false }
+      abort 'legacy scheduling' unless endpoint.operation.call { raise 'unexpected job' } == :ticked
+      host.define_singleton_method(:bind_goal_operations) {}
+      abort 'unbound modern agent' if endpoint.operation
+      host.singleton_class.remove_method(:bind_goal_operations)
+      endpoint.operation = -> { :registered }
+      abort 'registration ignored' unless endpoint.operation.call == :registered
+      endpoint.operation = nil
+      abort 'legacy fallback after revoke' if endpoint.operation
+      endpoint.operation = -> { :reloaded }
+      abort 'reload ignored' unless endpoint.operation.call == :reloaded
+    RUBY
+    output, status = Open3.capture2e(RbConfig.ruby, '-Ilib', '-e', script)
+    expect(status.success?).to be(true), output
+  end
+
   it 'does not create a timer for a disabled extension' do
     timer_settings[:enabled] = false
     expect(actor).not_to be_enabled
@@ -82,28 +112,37 @@ RSpec.describe Legion::Extensions::Tick::Actor::Tick do
   end
 
   context 'with a GAIA host' do
-    let(:job) { { tick: 7, started_at: '2026-12-18T18:00:00.123456789Z', prepare_only: false } }
+    let(:job) { { operation_id: 'e' * 64, tick: 7, started_at: '2026-12-18T18:00:00.123456789Z', prepare_only: false } }
     let(:goals) { stub_const('Legion::Extensions::Agentic::Executive::Runners::Goals', Module.new) }
 
+    let(:binding_helper) { Legion::Extensions::Tick::Helpers::Heartbeat }
+    let(:host) { double('bound heartbeat') }
+
+    around do |example|
+      previous = binding_helper.operation
+      binding_helper.operation = ->(&submit) { host.heartbeat(&submit) }
+      example.run
+    ensure
+      binding_helper.operation = previous
+    end
+
     before do
-      stub_const('Legion::Gaia', Module.new)
-      allow(Legion::Gaia).to receive_messages(started?: true, router_mode?: false)
-      allow(Legion::Gaia).to receive(:heartbeat).with(no_args).and_return({ mode: :sentinel })
+      allow(host).to receive(:heartbeat).with(no_args).and_return({ mode: :sentinel })
     end
 
     it 'uses Tick cadence with GAIA running and keeps normal ticks free of Executive tasks' do
       timer_settings[:heartbeat_interval] = 0.125
-      expect(Legion::Gaia).not_to receive(:settings)
+      expect(host).not_to receive(:settings)
       expect(actor.time).to eq(0.125)
       expect(Legion::Dispatch).not_to receive(:submit)
-      expect(Legion::Gaia).to receive(:heartbeat).with(no_args).once
+      expect(host).to receive(:heartbeat).with(no_args).once
       expect(runner.heartbeat).to eq(success: true, status: :ticked)
     end
 
     it 'queues only the idle tick arguments and lets Ingress create the task' do
       queue = []
       target = goals
-      allow(Legion::Gaia).to receive(:heartbeat) do |&idle|
+      allow(host).to receive(:heartbeat) do |&idle|
         idle.call(**job, identity: 'reader', context: { trace: 'private' })
         { mode: :dormant, identity: 'reader', results: { content: 'not task data' } }
       end
@@ -124,7 +163,7 @@ RSpec.describe Legion::Extensions::Tick::Actor::Tick do
       goals
       queue = []
       audit = job.merge(prepare_only: true)
-      allow(Legion::Gaia).to receive(:heartbeat) do |&idle|
+      allow(host).to receive(:heartbeat) do |&idle|
         idle.call(**audit)
         { mode: :dormant_active }
       end
@@ -138,18 +177,54 @@ RSpec.describe Legion::Extensions::Tick::Actor::Tick do
 
     it 'reports a refused handoff and never executes it inline' do
       goals
-      allow(Legion::Gaia).to receive(:heartbeat) { |&idle|
-        idle.call(**job)
+      releases = []
+      allow(host).to receive(:heartbeat) { |&idle|
+        idle.call(**job) { releases << :rejected }
         {}
       }
       allow(Legion::Dispatch).to receive(:submit).and_return(false)
       expect(Legion::Ingress).not_to receive(:run)
       expect(runner.heartbeat).to eq(success: false, status: :rejected)
+      expect(releases).to eq([:rejected])
+    end
+
+    it 'discards a queued callback on host replacement and releases the original handoff' do
+      goals
+      releases = []
+      queue = []
+      allow(host).to receive(:heartbeat) do |&idle|
+        idle.call(**job) { releases << :released }
+        {}
+      end
+      allow(Legion::Dispatch).to receive(:submit) { |&operation| queue << operation }
+      expect(Legion::Ingress).not_to receive(:run)
+      expect(runner.heartbeat).to eq(success: true, status: :queued)
+      binding_helper.operation = -> { raise 'other boot' }
+      queue.first.call
+      expect(releases).to eq([:released])
+    end
+
+    it 'routes only an opaque dream reference to the fixed Language operation and never chains its result' do
+      target = stub_const('Legion::Extensions::Agentic::Language::Runners::Dream', Module.new)
+      queue = []
+      releases = []
+      allow(host).to receive(:heartbeat) do |&idle|
+        idle.call(**job, kind: :dream, owner: 'private', function: 'other', body: 'private') { releases << :released }
+        {}
+      end
+      allow(Legion::Dispatch).to receive(:submit) { |&operation| queue << operation }
+      expect(Legion::Ingress).to receive(:run).with(
+        runner_class: target, function: 'review', source: 'lex-tick', payload: { args: { operation_id: job[:operation_id] } },
+        generate_task: true, check_subtask: false
+      ).once.and_return(status: 'task.blocked', success: false)
+      expect(runner.heartbeat).to eq(success: true, status: :queued)
+      queue.fetch(0).call
+      expect(releases).to eq([:released])
     end
 
     it 'does not submit when the host has no Executive runner' do
       hide_const('Legion::Extensions::Agentic::Executive::Runners::Goals')
-      allow(Legion::Gaia).to receive(:heartbeat) do |&idle|
+      allow(host).to receive(:heartbeat) do |&idle|
         idle.call(**job)
         {}
       end
@@ -158,36 +233,67 @@ RSpec.describe Legion::Extensions::Tick::Actor::Tick do
     end
 
     it 'uses the standalone orchestrator on a router' do
-      allow(Legion::Gaia).to receive(:router_mode?).and_return(true)
-      expect(Legion::Gaia).not_to receive(:heartbeat)
+      binding_helper.operation = nil
+      expect(host).not_to receive(:heartbeat)
       expect(runner.heartbeat).to include(status: :standalone)
     end
 
     it 'reports a rejected GAIA tick without submitting an Executive job' do
-      allow(Legion::Gaia).to receive(:heartbeat).and_return(error: :contained)
+      allow(host).to receive(:heartbeat).and_return(error: :contained)
       expect(Legion::Dispatch).not_to receive(:submit)
       expect(runner.heartbeat).to eq(success: false, status: :contained)
     end
 
     it 'reports a stale dream without credit, private context or a follow-up job' do
-      allow(Legion::Gaia).to receive(:heartbeat).and_return(status: :skipped, reason: :stale_dream, identity: 'reader', results: { private: true })
+      allow(host).to receive(:heartbeat).and_return(status: :skipped, reason: :stale_dream, identity: 'reader', results: { private: true })
       expect(Legion::Dispatch).not_to receive(:submit)
       expect(runner.heartbeat).to eq(success: false, status: :stale_dream)
     end
 
     it 'submits at most one Executive handoff from a heartbeat' do
       goals
-      allow(Legion::Gaia).to receive(:heartbeat) do |&idle|
-        2.times { idle.call(**job) }
+      released = []
+      allow(host).to receive(:heartbeat) do |&idle|
+        2.times { idle.call(**job) { released << :original } }
+        idle.call(**job, operation_id: 'f' * 64) { released << :duplicate }
         { mode: :dormant }
       end
       expect(Legion::Dispatch).to receive(:submit).once.and_return(true)
       expect(runner.heartbeat).to eq(success: true, status: :queued)
+      expect(released).to eq([:duplicate])
+    end
+
+    it 'rejects nonopaque references and untyped authority from the host before queue admission' do
+      goals
+      rejected = []
+      expect(Legion::Dispatch).not_to receive(:submit)
+      [{ operation_id: 'private' }, { principal: { id: 'untrusted' } }].each do |invalid|
+        allow(host).to receive(:heartbeat) do |&idle|
+          idle.call(**job, **invalid) { rejected << invalid }
+          {}
+        end
+        expect(runner.heartbeat).to eq(success: false, status: :invalid)
+      end
+      expect(rejected.size).to eq(2)
+    end
+
+    it 'preserves a native principal supplied by the bound operator and ignores caller identity arguments' do
+      goals
+      principal = stub_const('Legion::Rbac::Principal', Class.new).new
+      allow(host).to receive(:heartbeat) do |&idle|
+        idle.call(**job, principal: principal)
+        {}
+      end
+      queue = []
+      allow(Legion::Dispatch).to receive(:submit) { |&operation| queue << operation }
+      expect(Legion::Ingress).to receive(:run).with(hash_including(principal: principal, payload: { args: job }))
+      expect(runner.heartbeat(principal: 'forged')).to eq(success: true, status: :queued)
+      queue.fetch(0).call
     end
 
     it 'does not hide the original heartbeat exception' do
       error = NoMethodError.new('missing callback')
-      allow(Legion::Gaia).to receive(:heartbeat).and_raise(error)
+      allow(host).to receive(:heartbeat).and_raise(error)
       expect { runner.heartbeat }.to raise_error(error)
     end
   end

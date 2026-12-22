@@ -7,15 +7,17 @@ Atomic cognitive processing cycle for brain-modeled agentic AI. Implements 16 de
 Tick schedules bounded phase handlers. Registering a handler by itself does not schedule its phase.
 
 LegionIO starts one `Every` actor, `Legion::Extensions::Tick::Actor::Tick`. Its matching runner executes
-`heartbeat`. A running GAIA drains input and reports whether an idle tick has due work.
-Otherwise Tick can run the standalone orchestrator. Cortex disables the timer when it owns scheduling.
+`heartbeat`. GAIA binds its in-process heartbeat at startup and removes it at shutdown.
+GAIA 0.10.0 can still drain signals through its older heartbeat before the host adopts
+registration. Revoking a binding disables that fallback. An unbound current host uses
+the standalone orchestrator. Cortex disables the timer when it owns scheduling.
 
 For a due step, Tick uses `Legion::Dispatch.submit` to call `Legion::Ingress.run` on the same node.
-The target is `Legion::Extensions::Agentic::Executive::Runners::Goals.advance`.
-The job receives the tick number, the agent start time and a preparation-only flag.
-The heartbeat returns `queued` when Dispatch accepts the submission. Executive returns the
-actual result through Runner, which owns task creation, status reporting and relationship checks.
-Ticks with no due work create no Executive job. The trigger has no HTTP route, subscription or model tool.
+Executive's `Goals.advance` receives an operation ID, the tick number, the agent start time and
+a preparation-only flag. Language's `Dream.review` receives only an operation ID and cannot
+chain a subtask. The heartbeat returns `queued` after Dispatch accepts a submission.
+Runner owns task creation and reports the result. A replaced host invalidates queued work.
+Ticks with no due work create no task. The trigger has no HTTP route, subscription or model tool.
 
 On an empty heartbeat, GAIA can call `idle_transition` on each person's Tick client.
 The result reports `due` and the target `mode` using the same cooldown and dream
@@ -26,6 +28,8 @@ and any one-cycle override intact.
 
 Tick returns the scheduled mode in `scheduled_mode` and the final mode in `mode`.
 A scoped dream returns to dormant and starts deferred backoff immediately.
+When the host defers narration to Language, `host.awaiting_dream?(tick_number:)`
+lets it recheck the pending review before appending the journal.
 After the host rechecks the owner, scope and current evidence and stores the
 journal entry, call `host.acknowledge_dream(tick_number: result.fetch(:tick_number))`
 on the same dedicated host. A successful acknowledgment credits that review once.
@@ -72,6 +76,12 @@ Restoration accepts a fresh dormant host once. Invalid input returns
 `reason: :already_active`. Both return `success: false` and leave state intact.
 A successful restore starts with zero ticks and applies the current operating
 settings on the next transition.
+
+To inspect a saved clock before restoring it, call
+`Legion::Extensions::Tick::Helpers::Timing.next_dream_at(clock:, timing: Legion::Settings[:extensions][:tick])`.
+This returns the earliest eligible UTC time, or `nil` for a missing or invalid
+clock or disabled Tick. It leaves the clock alone. The next heartbeat still
+applies any intervening mode transition and checks current policy.
 
 ### Timer settings
 
@@ -178,6 +188,8 @@ All phases share the mode's time budget. The scheduler checks the monotonic
 clock before starting each phase. A running handler can finish even if it exceeds
 the budget. By default, the first direct human interaction gets the 16-phase, five-second
 active schedule. Optional work shares that budget and is disabled by default.
+Regulation receives elapsed time and the active budget in seconds. The final
+result includes `elapsed` and `budget` even when regulation was skipped.
 
 ## 10 Dream Phases (dormant_active)
 

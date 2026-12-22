@@ -28,7 +28,7 @@ module Legion
                        },
                        outputs:          {
                          success: { type: :boolean }, tick_number: { type: :integer }, mode: { type: :symbol }, scheduled_mode: { type: :symbol },
-                         elapsed: { type: :float },
+                         elapsed: { type: :float }, budget: { type: :float },
                          phases_scheduled: { type: :array }, phases_executed: { type: :array }, phases_skipped: { type: :array },
                          results: { type: :hash }, identity: { type: :string }, conversation_id: { type: :string }, exchange_id: { type: :string }
                        }
@@ -188,7 +188,7 @@ module Legion
               start_time:     start_time,
               phase_handlers: phase_handlers,
               signals:        signals,
-              context:        context
+              context:        context.except(:elapsed, :budget)
             }
             results = run_phases(phases, state, ctx)
             finish_dream_cycle(state: state, phases: phases, results: results, history_limit: history_limit, context: context, signals: signals)
@@ -206,6 +206,7 @@ module Legion
               phases_executed:  results.keys,
               phases_skipped:   skipped,
               results:          results,
+              budget:           budget.to_f,
               elapsed:          total_elapsed
             }.merge(context.slice(:identity, :conversation_id, :exchange_id))
           rescue StandardError => e
@@ -233,7 +234,9 @@ module Legion
                 break
               end
 
-              result = run_single_phase(phase, ctx[:phase_handlers][phase], state, ctx[:signals], results, **ctx[:context])
+              context = ctx[:context]
+              context = context.merge(elapsed: elapsed, budget: budget.to_f) if phase == :homeostasis_regulation
+              result = run_single_phase(phase, ctx[:phase_handlers][phase], state, ctx[:signals], results, **context)
               state.record_phase(phase: phase, result: result)
               results[phase] = result
             end
@@ -298,14 +301,21 @@ module Legion
             end
           end
 
-          # A scoped review requires a successful narration. Missing observations,
-          # delegated maintenance and forbidden private promotion are independent.
+          # A trusted in-process callback may defer narration to the job engine.
+          # The receipt remains provisional until the host verifies the journal.
           def pending_journal?(context:, signals:, results:)
             dream = context[:dream]
             narration = results[:dream_narration]
             signals.empty? && dream.is_a?(Hash) && !dream[:scope].to_s.strip.empty? &&
               !context[:identity].to_s.strip.empty? && dream[:identity] == context[:identity] &&
-              phase_complete?(narration) && narration[:status] == :completed && narration[:success] == true
+              narration.is_a?(Hash) && journal_candidate?(dream: dream, narration: narration)
+          end
+
+          def journal_candidate?(dream:, narration:)
+            completed = phase_complete?(narration) && narration[:status] == :completed && narration[:success] == true
+            deferred = dream[:defer].is_a?(Proc) && narration[:status] == :deferred && narration[:reason] == :pending_journal &&
+                       narration[:success] != false && narration.values_at(:error, :skip, :skipped).none?
+            completed || deferred
           end
 
           def tick_state

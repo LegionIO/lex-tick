@@ -22,6 +22,7 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator do
     end
     expect(described_class.definition_for(:set_mode)[:inputs]).to include(mode: { type: :symbol, required: true })
     expect(described_class.definition_for(:idle_transition)[:outputs]).to include(due: { type: :boolean }, mode: { type: :symbol })
+    expect(described_class.definition_for(:execute_tick)[:outputs]).to include(elapsed: { type: :float }, budget: { type: :float })
   end
 
   it 'returns an explicit success flag on all normal runner results' do
@@ -309,6 +310,29 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator do
       expect(client.tick_status[:last_dream_deferred_at]).not_to be_nil
       expect(client.execute_tick(phase_handlers: handlers)[:phases_executed]).to eq([:memory_consolidation])
       expect(calls).to eq([:audit])
+    end
+
+    it 'supplies measured seconds only to regulation and reports the final overrun' do
+      now = 0.0
+      allow(Process).to receive(:clock_gettime).and_call_original
+      allow(Process).to receive(:clock_gettime).with(Process::CLOCK_MONOTONIC) { now }
+      seen = {}
+      handlers = {
+        sensory_processing:     lambda { |**args|
+          seen[:before] = args.slice(:elapsed, :budget)
+          now = 4.8
+          { status: :completed }
+        },
+        homeostasis_regulation: lambda { |**args|
+          seen[:regulation] = args.slice(:elapsed, :budget)
+          now = 5.6
+          { status: :completed }
+        }
+      }
+      result = client.execute_tick(signals: [{ source_type: :human_direct }], phase_handlers: handlers, elapsed: 99, budget: 500)
+      expect(seen).to eq(before: {}, regulation: { elapsed: 4.8, budget: 5.0 })
+      expect(result).to include(elapsed: 5.6, budget: 5.0)
+      expect(result[:phases_skipped]).to include(:post_tick_reflection)
     end
 
     it 'uses monotonic time even when the wall clock steps backwards' do

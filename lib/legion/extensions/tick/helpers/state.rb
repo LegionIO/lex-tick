@@ -49,8 +49,10 @@ module Legion
           end
 
           def increment_tick(**)
-            @tick_count += 1
-            @pending_journal = nil
+            @journal_lock.synchronize do
+              @tick_count += 1
+              @pending_journal = nil
+            end
             @phase_results = {}
             @current_phase = nil
           end
@@ -61,32 +63,38 @@ module Legion
             raise ArgumentError, 'invalid tick mode' unless Legion::Extensions::Tick::Helpers::Constants::MODES.include?(new_mode)
 
             Legion::Extensions::Tick::Helpers::Timing.validate_history_limit!(limit: history_limit)
-            @pending_journal = nil
-            @mode = new_mode
+            @journal_lock.synchronize do
+              @pending_journal = nil
+              @mode = new_mode
+            end
             @mode_history << { mode: new_mode, at: Time.now.utc }
             excess = @mode_history.size - history_limit
             @mode_history.shift(excess) if excess.positive?
           end
 
           def record_dream_completed(**)
-            @pending_journal = nil
-            @last_dream_completed_at = Time.now.utc
+            @journal_lock.synchronize { complete_journal! }
           end
 
           def record_dream_deferred(awaiting_journal: false, **)
             # Back off even if the owner rejects the proposed entry or stops
             # before appending it. Only this host's current tick can be credited.
-            @pending_journal = awaiting_journal ? { tick: @tick_count, previous: @last_dream_deferred_at } : nil
-            @last_dream_deferred_at = Time.now.utc
+            @journal_lock.synchronize do
+              @pending_journal = awaiting_journal ? { tick: @tick_count, previous: @last_dream_deferred_at } : nil
+              @last_dream_deferred_at = Time.now.utc
+            end
+          end
+
+          def awaiting_dream?(tick_number:, **)
+            @journal_lock.synchronize { current_journal?(tick_number: tick_number) }
           end
 
           def acknowledge_dream!(tick_number:, **)
             @journal_lock.synchronize do
-              pending = @pending_journal
-              return false unless @mode == :dormant && tick_number.is_a?(Integer) && @tick_count == tick_number && pending&.fetch(:tick) == tick_number
+              return false unless current_journal?(tick_number: tick_number)
 
-              @last_dream_deferred_at = pending.fetch(:previous)
-              record_dream_completed
+              @last_dream_deferred_at = @pending_journal.fetch(:previous)
+              complete_journal!
               true
             end
           end
@@ -96,9 +104,7 @@ module Legion
             return { success: false, reason: :invalid_clock } unless Legion::Extensions::Tick::Helpers::Timing.valid_idle_clock?(clock: clock)
 
             mode = Legion::Extensions::Tick::Helpers::Timing::IDLE_MODES.fetch(clock[:mode])
-            times = clock.values_at(*Legion::Extensions::Tick::Helpers::Timing::IDLE_TIMES).map do |value|
-              Time.at(0, value, :microsecond).utc unless value.nil?
-            end
+            times = Legion::Extensions::Tick::Helpers::Timing.idle_times(clock: clock)
             @last_signal_at, @last_high_salience_at, @last_dream_completed_at, @last_dream_deferred_at = times
             @mode = mode
             @mode_history.first[:mode] = mode
@@ -143,6 +149,15 @@ module Legion
           end
 
           private
+
+          def complete_journal!
+            @pending_journal = nil
+            @last_dream_completed_at = Time.now.utc
+          end
+
+          def current_journal?(tick_number:)
+            @mode == :dormant && tick_number.is_a?(Integer) && @tick_count == tick_number && @pending_journal&.fetch(:tick) == tick_number
+          end
 
           def pristine?
             @mode == :dormant && @tick_count.zero? && @mode_history.one? && @current_phase.nil? && @phase_results.empty? &&

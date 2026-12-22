@@ -3,10 +3,16 @@
 ## [0.1.22] - 2026-12-22
 ### Fixed
 - Let a dedicated host credit a scoped dream once, after the host rechecks its owner and records the journal. Skipped observations and delegated maintenance keep their own phase outcomes. Stale reviews, failed narration and missing acknowledgments retain deferred backoff.
-- Report a stale dream to the heartbeat caller without exposing private context. Submit at most one due Executive job per heartbeat.
+- Report a stale dream without exposing private context. Invalidate queued work when its host binding changes.
+- Keep the GAIA 0.10.0 heartbeat working during upgrades. A revoked binding cannot fall back to an older host.
+
+### Changed
+- Bind the heartbeat at host startup and submit at most one local Executive or Language job per heartbeat. Language receives only an operation ID. A deferred narration earns completion only after the current journal is recorded.
 
 ### Added
 - Return `scheduled_mode` alongside the final `mode` so callers can distinguish a completed or deferred dream schedule from a dormant maintenance tick.
+- Project the next eligible dream time from a saved clock and live settings without restoring or advancing the clock.
+- Pass measured elapsed seconds and the current budget to regulation. Include the budget in the final result even when a phase overruns it.
 
 ## [0.1.21] - 2026-12-18
 ### Added

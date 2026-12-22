@@ -15,11 +15,12 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator, 'idle clock reco
   before { allow(Time).to receive(:now).and_return(start) }
 
   it 'keeps recovery off the shared runner, job and route surfaces' do
-    helpers = %i[idle_clock restore_idle_clock acknowledge_dream]
+    helpers = %i[idle_clock restore_idle_clock awaiting_dream? acknowledge_dream]
     expect(described_class.instance_methods(false) & helpers).to be_empty
     expect(described_class.methods(false) & helpers).to be_empty
     expect(described_class.idle_clock).to be_nil
     expect(described_class.restore_idle_clock(clock: clock)).to include(success: false)
+    expect(described_class.awaiting_dream?(tick_number: 1)).to be(false)
     expect(described_class.acknowledge_dream(tick_number: 1)).to eq(success: false, reason: :stale_dream)
     expect(client.idle_clock).to be_nil
     client.execute_tick
@@ -41,6 +42,39 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator, 'idle clock reco
     def scoped_tick(**overrides)
       host.set_mode(mode: :dormant_active)
       host.execute_tick(**context, phase_handlers: handlers, **overrides)
+    end
+
+    it 'holds a scoped asynchronous narration until the journal is actually recorded' do
+      host.execute_tick(signals: [{ source_type: :human_direct }])
+      dream = context[:dream].merge(defer: -> { raise 'only the host can prepare work' })
+      deferred = { status: :deferred, reason: :pending_journal, meaningful: false }
+      result = scoped_tick(dream: dream, phase_handlers: { dream_narration: ->(**) { deferred } })
+      number = result.fetch(:tick_number)
+      expect(result.dig(:results, :dream_narration)).to eq(deferred)
+      expect(result).not_to have_key(:dream)
+      2.times { expect(host.awaiting_dream?(tick_number: number)).to be(true) }
+      expect(host.awaiting_dream?(tick_number: number - 1)).to be(false)
+      expect(host.awaiting_dream?(tick_number: number.to_f)).to be(false)
+      expect(host.idle_clock).to include(last_dream_completed_at: nil, last_dream_deferred_at: micros)
+      expect(client.restore_idle_clock(clock: host.idle_clock)).to eq(success: true)
+      expect(client.awaiting_dream?(tick_number: number)).to be(false)
+      expect(host.acknowledge_dream(tick_number: number)).to include(success: true)
+      expect(host.awaiting_dream?(tick_number: number)).to be(false)
+    end
+
+    it 'rejects an untrusted marker, mismatched scope, errors and unrelated deferred phases' do
+      marker = -> {}
+      deferred = { status: :deferred, reason: :pending_journal }
+      options = [[true, deferred], [nil, deferred], [marker, deferred.merge(reason: :budget)],
+                 [marker, deferred.merge(error: :unavailable)], [marker, deferred.merge(success: false)]]
+      options.each do |callback, response|
+        dream = context[:dream].merge(defer: callback)
+        number = scoped_tick(dream: dream, phase_handlers: { dream_narration: ->(**) { response } }).fetch(:tick_number)
+        expect(host.awaiting_dream?(tick_number: number)).to be(false)
+      end
+      dream = context[:dream].merge(identity: 'someone-else', defer: marker)
+      number = scoped_tick(dream: dream, phase_handlers: { dream_narration: ->(**) { deferred } }).fetch(:tick_number)
+      expect(host.awaiting_dream?(tick_number: number)).to be(false)
     end
 
     it 'credits only the current journal once without relabeling maintenance or exporting a pending receipt' do
@@ -136,6 +170,26 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator, 'idle clock reco
       expect(host.idle_transition).to include(due: true, mode: :dormant_active)
     end
     expect(host.idle_transition).to include(due: false, mode: :sentinel)
+  end
+
+  it 'projects the restored dream boundary repeatedly without advancing the host' do
+    policy = { active_timeout: 1, sentinel_to_dream_threshold: 2.5 }
+    Legion::Settings.with_overlay(extensions: { tick: policy }) do
+      timing = Legion::Settings[:extensions][:tick]
+      clock.freeze
+      deadline = Legion::Extensions::Tick::Helpers::Timing.next_dream_at(clock: clock, timing: timing)
+      expect(deadline).to eq(start + 2.5)
+      expect(host.restore_idle_clock(clock: clock)).to eq(success: true)
+      allow(Time).to receive(:now).and_return(start + 1)
+      expect(host.execute_tick).to include(mode: :sentinel)
+      before = host.tick_status
+      allow(Time).to receive(:now).and_return(deadline - 0.000001)
+      expect(host.idle_transition).to include(due: false)
+      expect(Legion::Extensions::Tick::Helpers::Timing.next_dream_at(clock: host.idle_clock, timing: timing)).to eq(deadline)
+      allow(Time).to receive(:now).and_return(deadline)
+      expect(host.idle_transition).to include(due: true, mode: :dormant_active)
+      expect(host.tick_status).to eq(before)
+    end
   end
 
   it 'preserves completed and deferred backoff without exporting an override or an in-flight dream' do

@@ -35,6 +35,12 @@ module Legion
 
           # The host revalidates the scope and appends the journal entry.
           # Keep the acknowledgment off the shared runner and job catalog.
+          def awaiting_dream?(tick_number:, **)
+            return false if is_a?(Module) || @mode_forced
+
+            tick_state.awaiting_dream?(tick_number: tick_number)
+          end
+
           def acknowledge_dream(tick_number:, **)
             return { success: false, reason: :stale_dream } if is_a?(Module) || @mode_forced
             return { success: false, reason: :stale_dream } unless tick_state.acknowledge_dream!(tick_number: tick_number)
@@ -46,15 +52,48 @@ module Legion
             (time.to_i * 1_000_000) + time.usec
           end
 
-          def self.valid_idle_clock?(clock:, **)
+          def self.valid_idle_clock?(clock:, now: Time.now.utc, **)
             return false unless clock.is_a?(Hash) && clock.size == IDLE_TIMES.size + 1
             return false unless clock.key?(:mode) && IDLE_MODES.key?(clock[:mode]) && IDLE_TIMES.all? { |key| clock.key?(key) }
             return false unless clock[:last_signal_at].is_a?(Integer)
 
-            now = microseconds(time: Time.now.utc)
-            return false unless clock.values_at(*IDLE_TIMES).compact.all? { |value| value.is_a?(Integer) && value.between?(0, now) }
+            latest = microseconds(time: now)
+            return false unless clock.values_at(*IDLE_TIMES).compact.all? { |value| value.is_a?(Integer) && value.between?(0, latest) }
 
             clock[:last_high_salience_at].nil? || clock[:last_high_salience_at] <= clock[:last_signal_at]
+          end
+
+          def self.dream_threshold(mode:, timing:, **)
+            mode == :sentinel ? timing[:sentinel_to_dream_threshold] : timing[:dream_idle_threshold]
+          end
+          private_class_method :dream_threshold
+
+          def self.idle_times(clock:, **)
+            clock.values_at(*IDLE_TIMES).map { |value| Time.at(0, value, :microsecond).utc if value }
+          end
+
+          # Earliest eligible instant under the current policy. A heartbeat
+          # still has to advance any outstanding active or sentinel transition.
+          def self.next_dream_at(clock:, timing:, now: Time.now.utc, **)
+            return unless valid_idle_clock?(clock: clock, now: now)
+
+            validate!(settings: timing)
+            return if timing[:enabled] == false
+
+            mode = IDLE_MODES.fetch(clock[:mode])
+            signal, high, completed, deferred = idle_times(clock: clock)
+            eligible = mode == :full_active ? (high || signal) + timing[:active_timeout] : signal
+            previous = [completed, deferred].compact.max
+            eligible = [eligible, previous + timing[:dream_backoff_interval]].max if previous
+
+            unless mode == :dormant
+              expires = signal + timing[:sentinel_timeout]
+              sentinel = [eligible, signal + dream_threshold(mode: :sentinel, timing: timing)].max
+              return sentinel if [now, sentinel].max < expires
+
+              eligible = [eligible, expires].max
+            end
+            [eligible, signal + dream_threshold(mode: :dormant, timing: timing)].max
           end
 
           def self.validate!(settings:, **)
@@ -89,7 +128,7 @@ module Legion
             idle = state.seconds_since_signal
             return :dormant if state.mode == :sentinel && idle >= timing[:sentinel_timeout]
 
-            threshold = state.mode == :sentinel ? timing[:sentinel_to_dream_threshold] : timing[:dream_idle_threshold]
+            threshold = dream_threshold(mode: state.mode, timing: timing)
             backoff = timing[:dream_backoff_interval]
             return state.mode if idle < threshold || state.seconds_since_dream_completed < backoff || state.seconds_since_dream_deferred < backoff
 
