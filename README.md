@@ -12,10 +12,9 @@ GAIA 0.10.0 can still drain signals through its older heartbeat before the host 
 registration. Revoking a binding disables that fallback. An unbound current host uses
 the standalone orchestrator. Cortex disables the timer when it owns scheduling.
 
-When GAIA is handling a live conversation and no signals are ready, the timer
-returns `{ success: true, status: :deferred, reason: :foreground }`. If another
-tick is already running, it returns `{ success: true, status: :skipped, reason: :in_flight }`.
-Neither case runs phases or submits a job. Other deferral reasons stay private.
+If another tick is already running, the heartbeat returns
+`{ success: true, status: :skipped, reason: :in_flight }`.
+The overlapping call runs no phases and submits no job.
 
 For a due step, Tick uses `Legion::Dispatch.submit` to call `Legion::Ingress.run` on the same node.
 Executive's `Goals.advance` receives an operation ID, the tick number, the agent start time and

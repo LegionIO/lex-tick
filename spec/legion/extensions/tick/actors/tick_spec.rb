@@ -139,36 +139,29 @@ RSpec.describe Legion::Extensions::Tick::Actor::Tick do
       expect(runner.heartbeat).to eq(success: true, status: :ticked)
     end
 
-    it 'reports foreground and overlapping heartbeats without ticking or submitting work' do
-      allow(host).to receive(:heartbeat).and_return(
-        { status: :deferred, reason: :foreground, identity: 'reader' },
-        { status: :skipped, reason: :in_flight, results: { private: true } }
-      )
+    it 'reports an overlapping heartbeat without ticking or submitting work' do
+      allow(host).to receive(:heartbeat).and_return(status: :skipped, reason: :in_flight, results: { private: true })
       expect(Legion::Extensions::Tick::Runners::Orchestrator).not_to receive(:execute_tick)
       expect(Legion::Dispatch).not_to receive(:submit)
       expect(Legion::Ingress).not_to receive(:run)
-      expect(runner.heartbeat).to eq(success: true, status: :deferred, reason: :foreground)
       expect(runner.heartbeat).to eq(success: true, status: :skipped, reason: :in_flight)
     end
 
-    it 'keeps other deferral reasons private and never credits a failed heartbeat' do
+    it 'preserves failed outcomes without copying host reasons' do
       allow(host).to receive(:heartbeat).and_return(
-        { status: :deferred, reason: 'private context', results: { private: true } },
-        { success: false, status: :deferred, reason: :foreground },
+        { success: false, status: :deferred, reason: :uncommitted_journal },
         { success: false, status: :skipped, reason: :in_flight }
       )
       expect(Legion::Dispatch).not_to receive(:submit)
-      expect(runner.heartbeat(reason: :foreground)).to eq(success: true, status: :deferred)
       expect(runner.heartbeat).to eq(success: false, status: :deferred)
       expect(runner.heartbeat).to eq(success: false, status: :skipped)
     end
 
-    it 'keeps an actual dispatch receipt ahead of a subsequent host deferral or skip' do
+    it 'preserves an actual dispatch receipt when the host also reports an overlap' do
       goals
-      results = [{ status: :deferred, reason: :foreground }, { status: :skipped, reason: :in_flight }]
       allow(host).to receive(:heartbeat) do |&submit|
         submit.call(**job)
-        results.shift
+        { status: :skipped, reason: :in_flight }
       end
       expect(Legion::Dispatch).to receive(:submit).twice.and_return(true, false)
       expect(runner.heartbeat).to eq(success: true, status: :queued)
