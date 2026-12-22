@@ -27,6 +27,36 @@ the actor is still active. An invalid mode returns `success: false` and `:invali
 without changing the current mode. Execution failures go to `handle_exception` with
 the tick number and mode, then propagate with their original backtrace.
 
+### Restoring idle timing
+
+Use `idle_clock` on a dedicated client or GAIA host after a tick. It returns
+`nil` before the first signal, during a dream or while a forced mode is pending.
+A saved clock contains the mode string and four Unix timestamps in integer
+microseconds. `last_signal_at` is required. `last_high_salience_at`,
+`last_dream_completed_at` and `last_dream_deferred_at` may be `nil`.
+
+```ruby
+require 'legion/extensions/tick/client'
+require 'legion/json'
+
+client = Legion::Extensions::Tick::Client.new
+client.execute_tick(signals: [{ source_type: :human_direct }])
+saved = Legion::JSON.dump(client.idle_clock)
+
+restarted = Legion::Extensions::Tick::Client.new
+restored = restarted.restore_idle_clock(clock: Legion::JSON.load(saved))
+restarted.idle_transition if restored[:success]
+```
+
+The caller stores the clock under the verified agent and identity and supplies
+only that owner's record. Tick stores no transcript, identity or phase results
+in the clock. These two local helpers are outside the job catalog.
+Restoration accepts a fresh dormant host once. Invalid input returns
+`reason: :invalid_clock`, and an occupied or forced host returns
+`reason: :already_active`. Both return `success: false` and leave state intact.
+A successful restore starts with zero ticks and applies the current operating
+settings on the next transition.
+
 ### Timer settings
 
 Intervals use seconds. The actor reads cadence and initial jitter at startup.

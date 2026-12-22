@@ -12,6 +12,7 @@ module Legion
         module Orchestrator
           extend self
           include Legion::Logging::Helper
+          include Legion::Extensions::Tick::Helpers::Timing
 
           # The host injects Lex during discovery. Standalone clients mix in
           # these operations without loading the host or its definition DSL.

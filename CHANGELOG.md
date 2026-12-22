@@ -1,6 +1,9 @@
 # Changelog
 
 ## [0.1.21] - 2026-12-18
+### Added
+- Export a minimal idle clock from a dedicated Tick client or GAIA host. Restore a validated clock once on a fresh host so active cooldown and dream backoff survive a restart without replaying signals, phase results or forced modes.
+
 ### Changed
 - Check `extensions.tick.enabled` before each heartbeat. Disabling a running timer skips queued callbacks until re-enabled. A cancelled timer stays stopped.
 - Expose a read-only idle transition check so a host can service individual dream cycles on the existing timer.

@@ -73,6 +73,20 @@ module Legion
             @last_dream_deferred_at = Time.now.utc
           end
 
+          def restore_idle_clock(clock:, **)
+            return { success: false, reason: :already_active } unless pristine?
+            return { success: false, reason: :invalid_clock } unless Legion::Extensions::Tick::Helpers::Timing.valid_idle_clock?(clock: clock)
+
+            mode = Legion::Extensions::Tick::Helpers::Timing::IDLE_MODES.fetch(clock[:mode])
+            times = clock.values_at(*Legion::Extensions::Tick::Helpers::Timing::IDLE_TIMES).map do |value|
+              Time.at(0, value, :microsecond).utc unless value.nil?
+            end
+            @last_signal_at, @last_high_salience_at, @last_dream_completed_at, @last_dream_deferred_at = times
+            @mode = mode
+            @mode_history.first[:mode] = mode
+            { success: true }
+          end
+
           def seconds_since_signal(**)
             return 0.0 unless @last_signal_at
 
@@ -108,6 +122,13 @@ module Legion
               last_dream_deferred_at:  @last_dream_deferred_at,
               phases_completed:        @phase_results.keys
             }
+          end
+
+          private
+
+          def pristine?
+            @mode == :dormant && @tick_count.zero? && @mode_history.one? && @current_phase.nil? && @phase_results.empty? &&
+              @last_signal_at.nil? && @last_high_salience_at.nil? && @last_dream_completed_at.nil? && @last_dream_deferred_at.nil?
           end
         end
       end
