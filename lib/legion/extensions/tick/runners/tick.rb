@@ -16,7 +16,7 @@ module Legion
                      remote_invocable: false,
                      mcp_exposed:      false,
                      inputs:           {},
-                     outputs:          { success: { type: :boolean }, status: { type: :symbol } }
+                     outputs:          { success: { type: :boolean }, status: { type: :symbol }, reason: { type: :symbol } }
 
           def heartbeat(**)
             operation = Legion::Extensions::Tick::Helpers::Heartbeat.operation
@@ -39,8 +39,12 @@ module Legion
             return { success: false, status: result[:error] } if result[:error]
             return { success: false, status: :stale_dream } if result[:status] == :skipped && result[:reason] == :stale_dream
             return { success: false, status: result[:status] || :failed } if result[:success] == false
+            return { success: submission.fetch(:success), status: submission.fetch(:status) } if submission
+            return { success: true, status: :skipped, reason: :in_flight } if result[:status] == :skipped && result[:reason] == :in_flight
+            return { success: true, status: :ticked } unless result[:status] == :deferred
+            return { success: true, status: :deferred, reason: :foreground } if result[:reason] == :foreground
 
-            submission || { success: true, status: :ticked }
+            { success: true, status: :deferred }
           end
         end
       end
