@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.22] - 2026-12-22
+### Fixed
+- Let a dedicated host credit a scoped dream once, after the host rechecks its owner and records the journal. Skipped observations and delegated maintenance keep their own phase outcomes. Stale reviews, failed narration and missing acknowledgments retain deferred backoff.
+- Report a stale dream to the heartbeat caller without exposing private context. Submit at most one due Executive job per heartbeat.
+
+### Added
+- Return `scheduled_mode` alongside the final `mode` so callers can distinguish a completed or deferred dream schedule from a dormant maintenance tick.
+
 ## [0.1.21] - 2026-12-18
 ### Added
 - Export a minimal idle clock from a dedicated Tick client or GAIA host. Restore a validated clock once on a fresh host so active cooldown and dream backoff survive a restart without replaying signals, phase results or forced modes.

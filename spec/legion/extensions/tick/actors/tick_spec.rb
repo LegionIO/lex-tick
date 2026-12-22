@@ -169,6 +169,22 @@ RSpec.describe Legion::Extensions::Tick::Actor::Tick do
       expect(runner.heartbeat).to eq(success: false, status: :contained)
     end
 
+    it 'reports a stale dream without credit, private context or a follow-up job' do
+      allow(Legion::Gaia).to receive(:heartbeat).and_return(status: :skipped, reason: :stale_dream, identity: 'reader', results: { private: true })
+      expect(Legion::Dispatch).not_to receive(:submit)
+      expect(runner.heartbeat).to eq(success: false, status: :stale_dream)
+    end
+
+    it 'submits at most one Executive handoff from a heartbeat' do
+      goals
+      allow(Legion::Gaia).to receive(:heartbeat) do |&idle|
+        2.times { idle.call(**job) }
+        { mode: :dormant }
+      end
+      expect(Legion::Dispatch).to receive(:submit).once.and_return(true)
+      expect(runner.heartbeat).to eq(success: true, status: :queued)
+    end
+
     it 'does not hide the original heartbeat exception' do
       error = NoMethodError.new('missing callback')
       allow(Legion::Gaia).to receive(:heartbeat).and_raise(error)

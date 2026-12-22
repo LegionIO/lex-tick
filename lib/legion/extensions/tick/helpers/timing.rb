@@ -33,6 +33,15 @@ module Legion
             tick_state.restore_idle_clock(clock: clock)
           end
 
+          # The host revalidates the scope and appends the journal entry.
+          # Keep the acknowledgment off the shared runner and job catalog.
+          def acknowledge_dream(tick_number:, **)
+            return { success: false, reason: :stale_dream } if is_a?(Module) || @mode_forced
+            return { success: false, reason: :stale_dream } unless tick_state.acknowledge_dream!(tick_number: tick_number)
+
+            { success: true, status: :completed }
+          end
+
           def self.microseconds(time:, **)
             (time.to_i * 1_000_000) + time.usec
           end

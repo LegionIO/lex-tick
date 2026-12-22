@@ -15,14 +15,99 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator, 'idle clock reco
   before { allow(Time).to receive(:now).and_return(start) }
 
   it 'keeps recovery off the shared runner, job and route surfaces' do
-    expect(described_class.public_instance_methods(false)).not_to include(:idle_clock, :restore_idle_clock)
-    expect(described_class.instance_methods(false)).not_to include(:idle_clock, :restore_idle_clock)
-    expect(described_class.methods(false)).not_to include(:idle_clock, :restore_idle_clock)
+    helpers = %i[idle_clock restore_idle_clock acknowledge_dream]
+    expect(described_class.instance_methods(false) & helpers).to be_empty
+    expect(described_class.methods(false) & helpers).to be_empty
     expect(described_class.idle_clock).to be_nil
     expect(described_class.restore_idle_clock(clock: clock)).to include(success: false)
+    expect(described_class.acknowledge_dream(tick_number: 1)).to eq(success: false, reason: :stale_dream)
     expect(client.idle_clock).to be_nil
     client.execute_tick
     expect(client.idle_clock).to be_nil
+  end
+
+  describe '#acknowledge_dream' do
+    let(:context) { { identity: 'reader', context_key: 'project', dream: { identity: 'reader', scope: 'opaque' } } }
+    let(:narration) { { status: :completed, success: true, meaningful: true } }
+    let(:handlers) do
+      {
+        memory_audit:         ->(**) { { status: :skipped, reason: :no_relevant_query } },
+        consolidation_commit: ->(**) { { status: :deferred, reason: :background_consolidation_actor } },
+        knowledge_promotion:  ->(**) { { status: :unavailable, reason: :private_promotion_unsupported } },
+        dream_narration:      ->(**) { narration }
+      }
+    end
+
+    def scoped_tick(**overrides)
+      host.set_mode(mode: :dormant_active)
+      host.execute_tick(**context, phase_handlers: handlers, **overrides)
+    end
+
+    it 'credits only the current journal once without relabeling maintenance or exporting a pending receipt' do
+      host.execute_tick(signals: [{ source_type: :human_direct }])
+      result = scoped_tick
+      expect(result).to include(scheduled_mode: :dormant_active, mode: :dormant)
+      expect(result).not_to have_key(:dream)
+      expect(host.idle_clock).to eq(clock.merge(mode: 'dormant', last_dream_deferred_at: micros))
+      number = result.fetch(:tick_number)
+      expect(client.acknowledge_dream(tick_number: number)).to eq(success: false, reason: :stale_dream)
+      expect(host.acknowledge_dream(tick_number: number - 1)).to eq(success: false, reason: :stale_dream)
+      expect(host.acknowledge_dream(tick_number: number.to_f)).to eq(success: false, reason: :stale_dream)
+      expect(host.acknowledge_dream(tick_number: number)).to eq(success: true, status: :completed)
+      expect(host.acknowledge_dream(tick_number: number)).to eq(success: false, reason: :stale_dream)
+      expect(result.dig(:results, :consolidation_commit, :status)).to eq(:deferred)
+      expect(host.idle_clock).to eq(clock.merge(mode: 'dormant', last_dream_completed_at: micros))
+      expect(client.restore_idle_clock(clock: host.idle_clock)).to eq(success: true)
+      expect(client.idle_transition).to include(due: false)
+    end
+
+    it 'leaves a stale delivery deferred and preserves the earlier backoff after a later accepted journal' do
+      host.execute_tick(signals: [{ source_type: :human_direct }])
+      stale = scoped_tick
+      allow(Time).to receive(:now).and_return(start + 10)
+      accepted = scoped_tick
+      expect(host.acknowledge_dream(tick_number: stale.fetch(:tick_number))).to include(success: false)
+      expect(host.acknowledge_dream(tick_number: accepted.fetch(:tick_number))).to include(success: true)
+      expect(host.idle_clock).to include(last_dream_deferred_at: micros, last_dream_completed_at: micros + 10_000_000)
+    end
+
+    it 'credits only one of two competing acknowledgments without carrying the receipt into a new mode' do
+      number = scoped_tick.fetch(:tick_number)
+      calls = Array.new(2) { Thread.new { host.acknowledge_dream(tick_number: number).fetch(:success) } }
+      expect(calls.map(&:value)).to contain_exactly(true, false)
+      pending = scoped_tick.fetch(:tick_number)
+      host.evaluate_mode_transition(emergency: :firmware_violation)
+      expect(host.acknowledge_dream(tick_number: pending)).to include(success: false)
+    end
+
+    it 'keeps an unconfirmed narration deferred after restart or a subsequent tick' do
+      host.execute_tick(signals: [{ source_type: :human_direct }])
+      result = scoped_tick
+      expect(client.restore_idle_clock(clock: host.idle_clock)).to eq(success: true)
+      host.execute_tick
+      [host, client].each do |receiver|
+        expect(receiver.acknowledge_dream(tick_number: result.fetch(:tick_number))).to include(success: false)
+        expect(receiver.idle_clock).to include(last_dream_completed_at: nil, last_dream_deferred_at: micros)
+      end
+    end
+
+    it 'requires a successful personal narration on an idle tick' do
+      cases = [
+        { phase_handlers: {} },
+        { phase_handlers: { dream_narration: ->(**) { { status: :completed, success: false } } } },
+        { phase_handlers: { dream_narration: ->(**) { { status: :skipped, success: true } } } },
+        { phase_handlers: { dream_narration: ->(**) { { status: :completed, success: true, meaningful: false } } } },
+        { dream: { identity: 'other', scope: 'opaque' } },
+        { dream: { identity: 'reader' } },
+        { dream: { identity: 'reader', scope: ' ' } },
+        { signals: [{ source_type: :ambient, salience: 0.1 }] }
+      ]
+      cases.each do |options|
+        number = scoped_tick(**options).fetch(:tick_number)
+        expect(host.acknowledge_dream(tick_number: number)).to eq(success: false, reason: :stale_dream)
+        expect(host.tick_status).to include(last_dream_completed_at: nil, last_dream_deferred_at: start)
+      end
+    end
   end
 
   it 'round-trips only a stable mode and exact microseconds into a new host without replaying the tick' do

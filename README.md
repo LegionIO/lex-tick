@@ -22,6 +22,22 @@ The result reports `due` and the target `mode` using the same cooldown and dream
 backoff windows as `execute_tick`. Checking leaves the current mode, tick count,
 and any one-cycle override intact.
 
+### Confirming a scoped dream
+
+Tick returns the scheduled mode in `scheduled_mode` and the final mode in `mode`.
+A scoped dream returns to dormant and starts deferred backoff immediately.
+After the host rechecks the owner, scope and current evidence and stores the
+journal entry, call `host.acknowledge_dream(tick_number: result.fetch(:tick_number))`
+on the same dedicated host. A successful acknowledgment credits that review once.
+Missing observations, delegated maintenance and private promotion exclusions keep
+their own phase statuses. A stale review returns `success: false` and
+`status: :stale_dream` from the heartbeat.
+
+A failed or budget-skipped narration stays deferred. A new tick or mode change
+invalidates the pending acknowledgment. It never enters the idle clock, task
+catalog, HTTP routes or model tools. Standalone dreams still require all scheduled
+phases to complete.
+
 The actor owns cadence, startup and cancellation. A queued callback checks whether
 the actor is still active. An invalid mode returns `success: false` and `:invalid_mode`
 without changing the current mode. Execution failures go to `handle_exception` with
@@ -282,7 +298,7 @@ The `Legion::Extensions::Tick::Helpers::State` object persists across ticks and 
 - `mode` - current operating mode
 - `tick_count` - total ticks executed
 - `last_signal_at` / `last_high_salience_at` - timestamps driving mode decay
-- `last_dream_completed_at` - most recent fully successful dream cycle
+- `last_dream_completed_at` - most recent successful standalone cycle or acknowledged scoped journal
 - `last_dream_deferred_at` - most recent incomplete, failed, unhandled, or interrupted dream; both timestamps enforce dream backoff
 - `phase_results` - results from the current tick's phases
 - `mode_history` - timestamped mode changes and the initial mode, retaining the latest 50 entries by default

@@ -26,9 +26,10 @@ module Legion
 
             submission = nil
             result = Legion::Gaia.heartbeat do |**job|
-              submission = submit_goal(**job)
+              submission ||= submit_goal(**job)
             end
             return { success: false, status: result[:error] } if result[:error]
+            return { success: false, status: :stale_dream } if result[:status] == :skipped && result[:reason] == :stale_dream
 
             submission || { success: true, status: :ticked }
           end

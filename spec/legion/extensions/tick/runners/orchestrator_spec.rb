@@ -171,6 +171,23 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator do
       expect(result[:phases_executed]).to include(:action_selection)
     end
 
+    it 'visits installation readiness once on the first direct turn and leaves it out of idle dreams' do
+      checks = []
+      handlers = {
+        procedural_check: lambda { |**|
+          checks << :read
+          { scope: :installation, firmware_loaded: true }
+        },
+        action_selection: ->(prior_results:, **) { { readiness: prior_results.fetch(:procedural_check) } }
+      }
+      active = client.execute_tick(signals: [{ source_type: :human_direct, salience: 0.0 }], phase_handlers: handlers)
+      expect(active).to include(scheduled_mode: :full_active, mode: :full_active)
+      expect(active.dig(:results, :action_selection, :readiness)).to eq(scope: :installation, firmware_loaded: true)
+      client.set_mode(mode: :dormant_active)
+      expect(client.execute_tick(phase_handlers: handlers)[:phases_executed]).not_to include(:procedural_check)
+      expect(checks).to eq([:read])
+    end
+
     it 'lets a direct turn interrupt an automatic dream without waiting for a second message' do
       dreamer = Legion::Extensions::Tick::Client.new(mode: :dormant_active)
       result = dreamer.execute_tick(signals: [{ source_type: :human_direct, value: 'hello' }])

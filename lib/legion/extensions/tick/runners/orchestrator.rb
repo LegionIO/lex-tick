@@ -27,7 +27,8 @@ module Legion
                          signals: { type: :array }, phase_handlers: { type: :hash }, enabled_optional_phases: { type: :array }
                        },
                        outputs:          {
-                         success: { type: :boolean }, tick_number: { type: :integer }, mode: { type: :symbol }, elapsed: { type: :float },
+                         success: { type: :boolean }, tick_number: { type: :integer }, mode: { type: :symbol }, scheduled_mode: { type: :symbol },
+                         elapsed: { type: :float },
                          phases_scheduled: { type: :array }, phases_executed: { type: :array }, phases_skipped: { type: :array },
                          results: { type: :hash }, identity: { type: :string }, conversation_id: { type: :string }, exchange_id: { type: :string }
                        }
@@ -181,6 +182,7 @@ module Legion
 
           def execute_tick_impl(state:, phases:, budget:, signals:, phase_handlers:, context:, history_limit:)
             start_time = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+            scheduled_mode = state.mode
             ctx = {
               budget:         budget,
               start_time:     start_time,
@@ -189,7 +191,7 @@ module Legion
               context:        context
             }
             results = run_phases(phases, state, ctx)
-            finish_dream_cycle(state: state, phases: phases, results: results, history_limit: history_limit)
+            finish_dream_cycle(state: state, phases: phases, results: results, history_limit: history_limit, context: context, signals: signals)
 
             total_elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - start_time
             skipped = phases - results.keys
@@ -198,6 +200,7 @@ module Legion
             {
               success:          true,
               tick_number:      state.tick_count,
+              scheduled_mode:   scheduled_mode,
               mode:             state.mode,
               phases_scheduled: phases,
               phases_executed:  results.keys,
@@ -273,13 +276,19 @@ module Legion
                       "elapsed=#{(total_elapsed * 1000).round(1)}ms#{skipped_suffix}"
           end
 
-          def finish_dream_cycle(state:, phases:, results:, history_limit:)
+          def finish_dream_cycle(state:, phases:, results:, history_limit:, context:, signals:)
             return unless state.mode == :dormant_active
             return unless phases == Legion::Extensions::Tick::Helpers::Constants::DREAM_PHASES
 
+            state.transition_to(new_mode: :dormant, history_limit: history_limit)
+            if context[:dream]
+              ready = pending_journal?(context: context, signals: signals, results: results)
+              state.record_dream_deferred(awaiting_journal: ready)
+              return
+            end
+
             skipped = phases - results.keys
             failed = results.reject { |_, result| phase_complete?(result) }.keys
-            state.transition_to(new_mode: :dormant, history_limit: history_limit)
             if skipped.empty? && failed.empty?
               state.record_dream_completed
               log.info '[tick] dream cycle complete; backing off to dormant'
@@ -287,6 +296,16 @@ module Legion
               state.record_dream_deferred
               log.info "[tick] dream cycle deferred; backing off to dormant skipped=#{skipped} failed=#{failed}"
             end
+          end
+
+          # A scoped review requires a successful narration. Missing observations,
+          # delegated maintenance and forbidden private promotion are independent.
+          def pending_journal?(context:, signals:, results:)
+            dream = context[:dream]
+            narration = results[:dream_narration]
+            signals.empty? && dream.is_a?(Hash) && !dream[:scope].to_s.strip.empty? &&
+              !context[:identity].to_s.strip.empty? && dream[:identity] == context[:identity] &&
+              phase_complete?(narration) && narration[:status] == :completed && narration[:success] == true
           end
 
           def tick_state
