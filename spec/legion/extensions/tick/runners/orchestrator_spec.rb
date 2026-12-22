@@ -52,8 +52,9 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator do
       expect(events).to be_empty
       now += Legion::Extensions::Tick.default_settings[:active_timeout]
       expect(client.idle_transition).to include(due: true, mode: :sentinel)
-      expect(client.tick_status).to include(mode: :full_active, tick_count: 1)
       expect(events).to eq(['[tick] action=idle_transition due=true current=full_active target=sentinel reason=threshold'])
+      expect(client.tick_status).to include(mode: :full_active, tick_count: 1)
+      expect(events.last).to eq('[tick] action=tick_status mode=full_active tick=1 phases=16')
     end
 
     it 'distinguishes an override from an already active dream' do
@@ -239,8 +240,9 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator do
       allow(client.log).to receive(:info) { |message| events << message }
       allow(client.log).to receive(:warn) { |message| events << message }
       client.execute_tick
-      client.tick_status
       expect(events).to be_empty
+      expect(client.tick_status).to include(mode: :dormant, tick_count: 1, phases_completed: [:memory_consolidation])
+      expect(events).to eq(['[tick] action=tick_status mode=dormant tick=1 phases=1'])
 
       failure = { status: 'private status', success: false, error: 'private exception' }
       handlers = { sensory_processing: ->(**) { failure } }

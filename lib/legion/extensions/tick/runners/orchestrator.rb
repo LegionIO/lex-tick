@@ -118,7 +118,9 @@ module Legion
           end
 
           def tick_status(**)
-            tick_state.to_h.merge(success: true)
+            status = tick_state.to_h.merge(success: true)
+            log.debug { "[tick] action=tick_status mode=#{status[:mode]} tick=#{status[:tick_count]} phases=#{status[:phases_completed].size}" }
+            status
           end
 
           def set_mode(mode:, **)

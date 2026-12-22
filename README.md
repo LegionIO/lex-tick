@@ -47,6 +47,8 @@ pickup delay and discarded work after a host change. Routine empty ticks stay qu
 An `idle_transition` message identifies the due mode and whether a threshold,
 one-tick override or active dream made it due. The check leaves the mode and
 tick number unchanged. A restored clock reports its mode without its timestamps.
+An explicit `tick_status` query emits one debug entry with the mode, tick
+number and phase count. Signal times and phase results stay out of the entry.
 At info level, `action=submit` with `status=queued` records Dispatch acceptance.
 The runner reports task completion. A scoped review gets `action=acknowledge`
 with `status=completed` only after the host accepts the journal.
