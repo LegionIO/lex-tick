@@ -200,12 +200,34 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator do
     end
 
     it 'honors the full-active budget even on the first direct turn' do
+      expect(client.log).to receive(:warn).with(a_string_including('action=deadline', 'budget_ms=5000', 'skipped=16', 'next_phase=sensory_processing'))
       advance_clock_by(seconds: 6.0)
 
       result = client.execute_tick(signals: [{ source_type: :human_direct, value: 'hello' }])
 
       expect(result[:phases_executed]).to be_empty
       expect(result[:phases_skipped]).to eq(Legion::Extensions::Tick::Helpers::Constants::PHASES)
+    end
+
+    it 'traces active phases lazily without reporting arbitrary handler values or logging idle polls' do
+      events = []
+      allow(client.log).to receive(:debug) { |&message| events << message.call }
+      allow(client.log).to receive(:info) { |message| events << message }
+      allow(client.log).to receive(:warn) { |message| events << message }
+      client.execute_tick
+      client.tick_status
+      expect(events).to be_empty
+
+      failure = { status: 'private status', success: false, error: 'private exception' }
+      handlers = { sensory_processing: ->(**) { failure } }
+      result = client.execute_tick(signals: [{ source_type: :human_direct, value: 'private content' }], phase_handlers: handlers,
+                                   identity: 'private identity', enabled_optional_phases: [:global_workspace])
+      expect(result.dig(:results, :sensory_processing)).to equal(failure)
+      expect(events).to include(a_string_including('phase=sensory_processing status=starting'),
+                                a_string_including('phase=sensory_processing status=failed elapsed_ms='),
+                                a_string_including('phase=global_workspace status=unavailable reason=missing_handler'),
+                                a_string_including('action=schedule', 'visited=17', 'elapsed_ms='))
+      expect(events.join).not_to include('private')
     end
 
     it 'honors an explicitly forced mode for exactly one tick' do
@@ -313,6 +335,7 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator do
     end
 
     it 'supplies measured seconds only to regulation and reports the final overrun' do
+      expect(client.log).to receive(:warn).with(a_string_including('action=deadline', 'elapsed_ms=5600', 'skipped=1', 'next_phase=post_tick_reflection'))
       now = 0.0
       allow(Process).to receive(:clock_gettime).and_call_original
       allow(Process).to receive(:clock_gettime).with(Process::CLOCK_MONOTONIC) { now }

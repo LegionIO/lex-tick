@@ -138,6 +138,8 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator, 'idle clock reco
     it 'leaves deferred timing unchanged on missing, rejected and interrupted writes' do
       host.execute_tick(signals: [{ source_type: :human_direct }])
       tick = scoped_tick.fetch(:tick_number)
+      expect(host.log).to receive(:warn).with(a_string_including('action=acknowledge', 'reason=journal_rejected')).exactly(3).times.ordered
+      expect(host.log).to receive(:info).with(a_string_including('action=acknowledge', 'status=completed')).once.ordered
       pending = host.idle_clock
       [nil, false, { recorded: false }].each do |decision|
         expect(host.acknowledge_dream(tick_number: tick) { decision }).to eq(success: false, reason: :journal_rejected)

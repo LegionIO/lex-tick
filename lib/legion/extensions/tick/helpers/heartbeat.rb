@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'concurrent/atomic/atomic_reference'
+require 'legion/logging'
 
 module Legion
   module Extensions
@@ -11,6 +12,8 @@ module Legion
 
           # Host binding only. No operation is exposed on the job receiver.
           class << self
+            include Legion::Logging::Helper
+
             def operation(**)
               # An empty registration revokes legacy discovery permanently.
               current = registration.get
@@ -49,23 +52,37 @@ module Legion
             def submit_work(operation:, release:, operation_id: nil, kind: :goal, principal: nil, **job)
               handoff = Concurrent::AtomicReference.new(release)
               current = registration.get
-              return { success: false, status: :unavailable } unless registered?(operation: operation, current: current)
-              unless operation_id.is_a?(String) && operation_id.ascii_only? && operation_id.match?(/\A[0-9a-f]{64}\z/)
+              unless registered?(operation: operation, current: current)
+                log.debug { '[tick] action=submit status=unavailable reason=stale_binding' }
+                return { success: false, status: :unavailable }
+              end
+              unless valid_operation_id?(operation_id)
+                log.warn '[tick] action=submit status=invalid reason=operation_id'
                 return { success: false, status: :invalid }
               end
               # Only the bound operator may supply an already resolved worker.
               # Ordinary native jobs retain the host's configured local policy.
               unless principal.nil? || (defined?(Legion::Rbac::Principal) && principal.is_a?(Legion::Rbac::Principal))
+                log.warn '[tick] action=submit status=invalid reason=principal'
                 return { success: false, status: :invalid }
               end
 
               target, function, args = work_destination(kind, operation_id, job)
-              return { success: false, status: :unavailable } unless target
+              unless target
+                log.warn '[tick] action=submit status=unavailable reason=missing_destination'
+                return { success: false, status: :unavailable }
+              end
 
+              submitted = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
               accepted = Legion::Dispatch.submit do
-                next unless registered?(operation: operation, current: current)
+                unless registered?(operation: operation, current: current)
+                  log.debug { "[tick] action=pickup kind=#{kind} status=discarded reason=stale_binding" }
+                  next
+                end
 
-                Legion::Ingress.run(
+                delay = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - submitted
+                log.debug { "[tick] action=pickup kind=#{kind} queue_ms=#{(delay * 1000).round(1)}" }
+                result = Legion::Ingress.run(
                   runner_class:  target,
                   function:      function,
                   source:        'lex-tick',
@@ -74,11 +91,17 @@ module Legion
                   check_subtask: kind == :goal,
                   **(principal ? { principal: principal } : {})
                 )
+                log.warn "[tick] action=ingress kind=#{kind} status=blocked" if result.is_a?(Hash) && result[:status] == 'task.blocked'
+                result
               ensure
                 handoff.get_and_set(nil)&.call
               end
-              return { success: false, status: :rejected } unless accepted
+              unless accepted
+                log.warn "[tick] action=submit kind=#{kind} status=rejected reason=dispatch_refused"
+                return { success: false, status: :rejected }
+              end
 
+              log.info "[tick] action=submit kind=#{kind} status=queued"
               { success: true, status: :queued }
             ensure
               # A worker may finish or raise before submit returns.
@@ -88,6 +111,10 @@ module Legion
             private
 
             attr_reader :registration
+
+            def valid_operation_id?(operation_id)
+              operation_id.is_a?(String) && operation_id.ascii_only? && operation_id.match?(/\A[0-9a-f]{64}\z/)
+            end
 
             def registered?(operation:, current: registration.get)
               operation.respond_to?(:call) && operation.equal?(current&.fetch(:operation, nil)) && current.equal?(registration.get)

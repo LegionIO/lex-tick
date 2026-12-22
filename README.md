@@ -40,6 +40,17 @@ The result reports `due` and the target `mode` using the same cooldown and dream
 backoff windows as `execute_tick`. Checking leaves the current mode, tick count,
 and any one-cycle override intact.
 
+### Following a heartbeat
+
+At debug level, Tick reports phase starts, durations, missing prerequisites, worker
+pickup delay and discarded work after a host change. Routine empty ticks stay quiet.
+At info level, `action=submit` with `status=queued` records Dispatch acceptance.
+The runner reports task completion. A scoped review gets `action=acknowledge`
+with `status=completed` only after the host accepts the journal.
+Warnings identify refused handoffs, blocked Ingress,
+failed phases, rejected writes and exhausted budgets. Check `next_phase` and
+`skipped` to distinguish an overrun in the final phase from work left unvisited.
+
 ### Confirming a scoped dream
 
 Tick returns the scheduled mode in `scheduled_mode` and the final mode in `mode`.

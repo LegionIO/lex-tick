@@ -34,7 +34,10 @@ module Legion
           end
 
           def acknowledge_dream(tick_number:, **)
-            return { success: false, reason: :stale_dream } if is_a?(Module) || @mode_forced
+            if is_a?(Module) || @mode_forced
+              log.debug { '[tick] action=acknowledge status=refused reason=stale_dream' }
+              return { success: false, reason: :stale_dream }
+            end
 
             reason = :stale_dream
             accepted = tick_state.acknowledge_dream!(tick_number: tick_number) do |at, previous|
@@ -51,8 +54,16 @@ module Legion
               clock[:last_dream_deferred_at] = previous && timing.microseconds(time: previous)
               yield clock.freeze
             end
-            return { success: false, reason: reason } unless accepted
+            unless accepted
+              if reason == :journal_rejected
+                log.warn '[tick] action=acknowledge status=deferred reason=journal_rejected'
+              else
+                log.debug { '[tick] action=acknowledge status=refused reason=stale_dream' }
+              end
+              return { success: false, reason: reason }
+            end
 
+            log.info "[tick] action=acknowledge tick=#{tick_number} status=completed"
             { success: true, status: :completed }
           end
 

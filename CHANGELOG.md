@@ -15,6 +15,7 @@
 - Use the same registered local dispatch path for owner-requested and scheduled reviews. A replaced or revoked binding cannot submit a task.
 
 ### Added
+- Trace active phases, deadlines and local job handoffs with native logging. Distinguish stale host bindings and rejected journals from a confirmed review while keeping idle ticks quiet.
 - Configure `extensions.tick.dream_retry_interval` independently of completed dream backoff. Deferred work retries after 300 seconds by default on an already idle clock. New activity supersedes the retry, and older saved clocks need no migration.
 - Return `scheduled_mode` alongside the final `mode` so callers can distinguish a completed or deferred dream schedule from a dormant maintenance tick.
 - Project the next eligible dream time from a saved clock and live settings without restoring or advancing the clock.

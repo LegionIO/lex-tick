@@ -206,6 +206,8 @@ RSpec.describe Legion::Extensions::Tick::Actor::Tick do
 
     it 'reports a refused handoff and never executes it inline' do
       goals
+      expect(binding_helper.log).to receive(:warn).with('[tick] action=submit kind=goal status=rejected reason=dispatch_refused')
+      expect(binding_helper.log).not_to receive(:info)
       releases = []
       allow(host).to receive(:heartbeat) { |&idle|
         idle.call(**job) { releases << :rejected }
@@ -219,6 +221,8 @@ RSpec.describe Legion::Extensions::Tick::Actor::Tick do
 
     it 'discards a queued callback on host replacement and releases the original handoff' do
       goals
+      expect(binding_helper.log).to receive(:info).with('[tick] action=submit kind=goal status=queued').once
+      expect(binding_helper.log).to receive(:debug) { |&message| expect(message.call).to include('action=pickup', 'reason=stale_binding') }
       releases = []
       queue = []
       allow(host).to receive(:heartbeat) do |&idle|
@@ -231,6 +235,21 @@ RSpec.describe Legion::Extensions::Tick::Actor::Tick do
       binding_helper.operation = -> { raise 'other boot' }
       queue.first.call
       expect(releases).to eq([:released])
+    end
+
+    it 'distinguishes Ingress refusal from queue acceptance without copying job or error payloads' do
+      goals
+      queue = []
+      result = { success: false, status: 'task.blocked', error: { code: 'private', message: 'private' } }
+      allow(Legion::Dispatch).to receive(:submit) { |&operation| queue << operation }
+      allow(Legion::Ingress).to receive(:run).and_return(result)
+      expect(binding_helper.log).to receive(:info).with('[tick] action=submit kind=goal status=queued').ordered
+      expect(binding_helper.log).to(receive(:debug).ordered do |&message|
+        expect(message.call).to match(/\A\[tick\] action=pickup kind=goal queue_ms=\d+\.\d+\z/)
+      end)
+      expect(binding_helper.log).to receive(:warn).with('[tick] action=ingress kind=goal status=blocked').ordered
+      expect(binding_helper.submit_work(operation: binding_helper.operation, release: nil, **job)).to eq(success: true, status: :queued)
+      expect(queue.first.call).to equal(result)
     end
 
     it 'revokes only the callback belonging to the departing host' do
