@@ -413,15 +413,24 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator do
       expect(client.evaluate_mode_transition).to include(new_mode: :dormant)
     end
 
-    it 'requires both completed and deferred dreams to clear the configured backoff' do
-      policy.merge!(dream_idle_threshold: 10, dream_backoff_interval: 5)
+    it 'requires successful and deferred attempts to clear their respective intervals' do
+      policy.merge!(dream_idle_threshold: 10, dream_backoff_interval: 5, dream_retry_interval: 3)
+      now = Time.utc(2026, 2, 6)
+      allow(Time).to receive(:now) { now }
       state = client.send(:tick_state)
-      allow(state).to receive(:seconds_since_signal).and_return(9.0, 10.0)
+      state.record_signal
+      now += 9
       expect(client.evaluate_mode_transition).to include(transitioned: false)
-      allow(state).to receive(:seconds_since_dream_completed).and_return(4.0, 5.0)
-      allow(state).to receive(:seconds_since_dream_deferred).and_return(4.0, 5.0)
+      now += 1
+      state.record_dream_completed
+      now += 1
+      state.record_dream_deferred
+      now += 3
       expect(client.evaluate_mode_transition).to include(transitioned: false)
+      state.record_dream_deferred
+      now += 1
       expect(client.evaluate_mode_transition).to include(transitioned: false)
+      now += 2
       expect(client.evaluate_mode_transition).to include(new_mode: :dormant_active)
     end
 

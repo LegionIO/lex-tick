@@ -222,6 +222,54 @@ RSpec.describe Legion::Extensions::Tick::Actor::Tick do
       expect(releases).to eq([:released])
     end
 
+    it 'checks the same registration before a manual dream and again before worker delivery' do
+      target = stub_const('Legion::Extensions::Agentic::Language::Runners::Dream', Module.new)
+      principal = stub_const('Legion::Rbac::Principal', Class.new).new
+      operator = binding_helper.operation
+      expect(binding_helper.ready_for_dream?(operation: operator)).to be(false)
+      released = []
+      release = -> { released << :done }
+      queue = []
+      allow(Legion::Dispatch).to receive(:submit) { |&callback| queue << callback }
+      allow(Legion::Ingress).to receive(:run).and_return(status: 'task.completed')
+      expect(binding_helper.ready_for_dream?(operation: operator)).to be(true)
+      request = { operation: operator, release: release, kind: :dream, operation_id: job[:operation_id], principal: principal }
+      expect(binding_helper.submit_work(**request, owner: 'private', mode: :forced)).to include(success: true, status: :queued)
+      queue.shift.call
+      expect(Legion::Ingress).to have_received(:run).with(
+        runner_class: target, function: 'review', source: 'lex-tick', payload: { args: job.slice(:operation_id) },
+        generate_task: true, check_subtask: false, principal: principal
+      ).once
+      expect(binding_helper.submit_work(**request)).to include(success: true, status: :queued)
+      binding_helper.operation = -> { raise 'replacement' }
+      expect(binding_helper.ready_for_dream?(operation: operator)).to be(false)
+      expect(binding_helper.submit_work(**request)).to include(success: false, status: :unavailable)
+      queue.shift.call
+      expect(Legion::Ingress).to have_received(:run).once
+      expect(released.size).to eq(3)
+    end
+
+    it 'refuses an unbound scheduler and releases a failed handoff without calling Ingress' do
+      stub_const('Legion::Extensions::Agentic::Language::Runners::Dream', Module.new)
+      operator = binding_helper.operation
+      releases = []
+      request = { release: -> { releases << :done }, kind: :dream, operation_id: job[:operation_id] }
+      allow(Legion::Dispatch).to receive(:submit).and_raise(IOError, 'queue unavailable')
+      expect(Legion::Ingress).not_to receive(:run)
+      expect { binding_helper.submit_work(operation: operator, **request) }.to raise_error(IOError, 'queue unavailable')
+      binding_helper.operation = nil
+      expect(binding_helper.ready_for_dream?(operation: nil)).to be(false)
+      expect(binding_helper.submit_work(operation: nil, **request)).to include(success: false, status: :unavailable)
+      expect(Legion::Dispatch).to have_received(:submit).once
+      expect(releases.length).to eq(2)
+    end
+
+    it 'preserves a failed host result when no job could be submitted' do
+      allow(host).to receive(:heartbeat).and_return(success: false, status: :failed, results: { private: true })
+      expect(Legion::Dispatch).not_to receive(:submit)
+      expect(runner.heartbeat).to eq(success: false, status: :failed)
+    end
+
     it 'does not submit when the host has no Executive runner' do
       hide_const('Legion::Extensions::Agentic::Executive::Runners::Goals')
       allow(host).to receive(:heartbeat) do |&idle|

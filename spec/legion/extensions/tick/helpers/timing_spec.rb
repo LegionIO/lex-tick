@@ -39,13 +39,32 @@ RSpec.describe Legion::Extensions::Tick::Helpers::Timing do
     end
 
     it 'waits for both backoffs even if one would still fit inside the sentinel window' do
-      configured.merge!(sentinel_timeout: 1000, dream_backoff_interval: 800)
+      configured.merge!(sentinel_timeout: 1000, dream_backoff_interval: 800, dream_retry_interval: 800)
       timestamps = { last_dream_completed_at: micros + 10_000_000, last_dream_deferred_at: micros + 20_000_000 }
       expect(earliest(now: start + 20, **timestamps)).to eq(start + 820)
       timestamps[:last_dream_completed_at] = micros + 200_000_000
       expect(earliest(now: start + 200, **timestamps)).to eq(start + 1800)
       configured[:dream_idle_threshold] = 90
       expect(earliest(now: start + 200, mode: 'dormant', **timestamps)).to eq(start + 1000)
+    end
+
+    it 'uses a distinct retry for a deferred review, preserving the completion guard' do
+      configured.merge!(dream_retry_interval: 12.5, dream_backoff_interval: 80)
+      marked = { mode: 'dormant', last_dream_deferred_at: micros + 5_000_000 }
+      expect(earliest(now: start + 5, **marked)).to eq(start + 17.5)
+      expect(earliest(now: start + 5, **marked, last_dream_completed_at: micros)).to eq(start + 80)
+      expect(earliest(now: start + 7, **marked, last_signal_at: micros + 6_000_000)).to eq(start + 1806)
+      expect(earliest(now: start + 7, **marked, last_dream_completed_at: micros + 6_000_000)).to eq(start + 1800)
+    end
+
+    it 'identifies the natural transitions still required after a saved deadline' do
+      configured.merge!(sentinel_timeout: 12.5, sentinel_to_dream_threshold: 3, dream_retry_interval: 3.5,
+                        active_timeout: 3, dream_idle_threshold: 16.5)
+      saved = clock.merge(mode: 'sentinel', last_dream_deferred_at: micros + 2_000_000)
+      expect(described_class.next_dream_at(clock: saved, timing: configured, now: start + 14)).to eq(start + 12.5)
+      expect(described_class.dream_transition_pending?(clock: saved, timing: configured, now: start + 14)).to be(true)
+      expect(described_class.dream_transition_pending?(clock: saved, timing: configured, now: start + 6)).to be(false)
+      expect(described_class.dream_transition_pending?(clock: clock, timing: configured, now: start + 6)).to be(true)
     end
 
     it 'omits unavailable schedules and validates live settings' do
@@ -62,7 +81,7 @@ RSpec.describe Legion::Extensions::Tick::Helpers::Timing do
   it 'validates the original operating windows, salience and mode budgets without changing settings' do
     expect(configured).to include(
       active_timeout: 300, sentinel_timeout: 3600, dream_idle_threshold: 1800, mode_history_limit: 50,
-      sentinel_to_dream_threshold: 600, dream_backoff_interval: 1800, high_salience_threshold: 0.7,
+      sentinel_to_dream_threshold: 600, dream_backoff_interval: 1800, dream_retry_interval: 300, high_salience_threshold: 0.7,
       tick_budgets: { dormant: 0.2, dormant_active: 5.0, sentinel: 0.5, full_active: 5.0 }
     )
     expect(described_class.validate!(settings: configured)).to be(true)

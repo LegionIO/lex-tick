@@ -43,6 +43,9 @@ module Legion
             change_clock do
               @last_signal_at = Time.now.utc
               @last_high_salience_at = @last_signal_at if high_salience
+              # A fresh input wins a tie at the saved clock's microsecond
+              # precision. Preserve completed backoff independently.
+              @last_dream_deferred_at = nil if @last_dream_deferred_at && @last_dream_deferred_at.floor(6) == @last_signal_at.floor(6)
             end
           end
 

@@ -19,6 +19,13 @@ chain a subtask. The heartbeat returns `queued` after Dispatch accepts a submiss
 Runner owns task creation and reports the result. A replaced host invalidates queued work.
 Ticks with no due work create no task. The trigger has no HTTP route, subscription or model tool.
 
+An authenticated owner can ask GAIA to review the selected project through
+`POST /api/gaia/dream`. GAIA checks the same idle clock, live grants and pending
+work as the timer. A due request uses Tick's existing local Language handoff.
+An early request reports the reason and next eligible time. It cannot force a
+mode, drain input or read a journal. `GET /api/gaia/mind` reports the outcome
+under `activity.dream`.
+
 On an empty heartbeat, GAIA can call `idle_transition` on each person's Tick client.
 The result reports `due` and the target `mode` using the same cooldown and dream
 backoff windows as `execute_tick`. Checking leaves the current mode, tick count,
@@ -128,11 +135,12 @@ promotion bypasses the ordinary timing policy.
 | `sentinel_timeout` | 3600 | Seconds idle before a sentinel becomes dormant. This takes priority over dreaming. |
 | `sentinel_to_dream_threshold` | 600 | Seconds idle before a sentinel can dream. |
 | `dream_idle_threshold` | 1800 | Seconds idle before a dormant agent can dream. |
-| `dream_backoff_interval` | 1800 | Seconds to wait after both a completed dream and a deferred dream. |
+| `dream_backoff_interval` | 1800 | Seconds to wait after a completed dream. |
+| `dream_retry_interval` | 300 | Seconds to wait after a deferred, interrupted or budget-skipped dream. |
 | `high_salience_threshold` | 0.7 | Minimum salience for immediate activation, from 0 to 1. A direct human turn always qualifies. |
 | `mode_history_limit` | 50 | Positive integer count of recent mode entries to retain. Lowering the limit trims excess entries on the next mode change. |
 
-The five time windows require positive finite numbers. The salience threshold
+All six time windows require positive finite numbers. The salience threshold
 must be finite. Use `extensions.tick.tick_budgets` to reduce the time available
 to individual modes. The following defaults are also their hard ceilings.
 
@@ -167,7 +175,7 @@ Signal salience and time since the last signal determine the active mode. These 
 - A quieter non-human signal wakes a dormant agent into `sentinel`.
 - An active agent stays active for 300 seconds after the latest direct or high-salience signal. An empty tick during this interval keeps the existing mode.
 - A sentinel can dream after 600 seconds of inactivity and becomes dormant after 3,600 seconds.
-- A dormant agent can dream after 1,800 seconds of inactivity. A finished or deferred dream returns the agent to dormant and starts the backoff interval.
+- A dormant agent can dream after 1,800 seconds of inactivity. After a deferral it can retry in 300 seconds without a fresh signal or another idle window. A new signal supersedes that retry. A completed dream always retains its own 1,800-second backoff.
 - Emergency triggers `:firmware_violation` and `:extinction_protocol` promote the agent immediately.
 
 ## 16 Active Phases (full_active)
@@ -316,7 +324,7 @@ The `Legion::Extensions::Tick::Helpers::State` object persists across ticks and 
 - `tick_count` - total ticks executed
 - `last_signal_at` / `last_high_salience_at` - timestamps driving mode decay
 - `last_dream_completed_at` - most recent successful standalone cycle or acknowledged scoped journal
-- `last_dream_deferred_at` - most recent incomplete, failed, unhandled, or interrupted dream; both timestamps enforce dream backoff
+- `last_dream_deferred_at` - most recent incomplete, failed, unhandled or interrupted dream. The existing five-field clock retains both timestamps for restart.
 - `phase_results` - results from the current tick's phases
 - `mode_history` - timestamped mode changes and the initial mode, retaining the latest 50 entries by default
 

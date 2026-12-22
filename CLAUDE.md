@@ -25,16 +25,17 @@ Read [settings.rb](lib/legion/extensions/tick/settings.rb) for the
   The default threshold is 0.7. Quieter input wakes a dormant host to `sentinel`.
 - The active cooldown lasts 300 seconds by default. A sentinel can dream after
   600 idle seconds or become dormant after 3,600 seconds. Dormancy takes priority.
-- A dormant host can dream after 1,800 idle seconds. Both successful and
-  deferred dreams start a 1,800-second backoff by default.
+- A dormant host can dream after 1,800 idle seconds. The default completed
+  backoff is 1,800 seconds. Deferred reviews retry in 300 seconds unless a
+  newer signal starts a new idle window.
 - Emergency promotion bypasses ordinary timing. `set_mode` overrides one tick.
 
 ## Host integration
 
 The single heartbeat timer targets `Legion::Extensions::Tick::Runners::Tick.heartbeat`.
-The host owns Dispatch and Ingress. Only a due goal step is submitted to
-`Legion::Extensions::Agentic::Executive::Runners::Goals.advance`. A queued
-handoff leaves completion and relationship checks to the worker.
+The host owns Dispatch and Ingress. Tick submits one due Executive goal or
+one Language review locally. A manual GAIA review follows the same timing
+and Language dispatch rules. It never forces a mode or drains input.
 
 Use an individual host or `Legion::Extensions::Tick::Client` for each owner.
 Only `idle_clock` is suitable for restart. Restore it once on a fresh client

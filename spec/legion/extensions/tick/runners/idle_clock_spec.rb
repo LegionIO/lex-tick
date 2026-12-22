@@ -279,10 +279,51 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator, 'idle clock reco
     client.execute_tick
     expect(client.idle_clock).to include(mode: 'dormant', last_dream_completed_at: micros + 20_000_000, last_dream_deferred_at: micros + 40_000_000)
     expect(host.restore_idle_clock(clock: Legion::JSON.load(Legion::JSON.dump(client.idle_clock)))).to eq(success: true)
-    allow(Time).to receive(:now).and_return(start + 1820)
+    allow(Time).to receive(:now).and_return(start + 1819)
     expect(host.idle_transition).to include(due: false, mode: :dormant)
-    allow(Time).to receive(:now).and_return(start + 1840)
+    allow(Time).to receive(:now).and_return(start + 1820)
     expect(host.idle_transition).to include(due: true, mode: :dormant_active)
+  end
+
+  it 'retries an already idle review after a five-field clock restore without another signal' do
+    client.execute_tick(signals: [{ source_type: :human_direct }])
+    allow(Time).to receive(:now).and_return(start + 300)
+    expect(client.execute_tick).to include(mode: :sentinel)
+    allow(Time).to receive(:now).and_return(start + 600)
+    expect(client.execute_tick).to include(scheduled_mode: :dormant_active, mode: :dormant)
+    saved = clock.merge(mode: 'dormant', last_dream_deferred_at: micros + 600_000_000)
+    expect(client.idle_clock).to eq(saved)
+    expect(host.restore_idle_clock(clock: saved)).to eq(success: true)
+    allow(Time).to receive(:now).and_return(start + 899)
+    expect(host.idle_transition).to include(due: false)
+    Legion::Settings.with_overlay(extensions: { tick: { dream_retry_interval: 299 } }) do
+      expect(host.idle_transition).to include(due: true, mode: :dormant_active)
+    end
+    expect(host.idle_transition).to include(due: false)
+    allow(Time).to receive(:now).and_return(start + 900)
+    expect(host.execute_tick).to include(scheduled_mode: :dormant_active)
+  end
+
+  it 'supersedes stale retries when a real signal arrives while preserving completion backoff' do
+    saved = clock.merge(mode: 'dormant', last_dream_deferred_at: micros)
+    expect(host.restore_idle_clock(clock: saved)).to eq(success: true)
+    allow(Time).to receive(:now).and_return(start + 10)
+    expect(host.execute_tick(signals: [{ source_type: :ambient }])).to include(mode: :sentinel)
+    Legion::Settings.with_overlay(extensions: { tick: { dream_retry_interval: 3600 } }) do
+      allow(Time).to receive(:now).and_return(start + 609)
+      expect(host.idle_transition).to include(due: false)
+      allow(Time).to receive(:now).and_return(start + 610)
+      expect(host.idle_transition).to include(due: true, mode: :dormant_active)
+    end
+  end
+
+  it 'does not revive the replaced retry after same-microsecond input and restart' do
+    expect(client.restore_idle_clock(clock: clock.merge(mode: 'dormant', last_dream_deferred_at: micros))).to eq(success: true)
+    allow(Time).to receive(:now).and_return(start + Rational(1, 10_000_000))
+    client.execute_tick(signals: [{ source_type: :human_direct }])
+    expect(host.restore_idle_clock(clock: client.idle_clock)).to eq(success: true)
+    timing = Legion::Extensions::Tick.default_settings.merge(dream_retry_interval: 3600)
+    expect(Legion::Extensions::Tick::Helpers::Timing.next_dream_at(clock: host.idle_clock, timing: timing)).to eq(start + 600)
   end
 
   it 'rejects malformed or impossible clocks without partially updating the host' do

@@ -9,8 +9,10 @@
 
 ### Changed
 - Bind the heartbeat at host startup and submit at most one local Executive or Language job per heartbeat. Language receives only an operation ID. A deferred narration earns completion only after the current journal is recorded.
+- Use the same registered local dispatch path for owner-requested and scheduled reviews. A replaced or revoked binding cannot submit a task.
 
 ### Added
+- Configure `extensions.tick.dream_retry_interval` independently of completed dream backoff. Deferred work retries after 300 seconds by default on an already idle clock. New activity supersedes the retry, and older saved clocks need no migration.
 - Return `scheduled_mode` alongside the final `mode` so callers can distinguish a completed or deferred dream schedule from a dormant maintenance tick.
 - Project the next eligible dream time from a saved clock and live settings without restoring or advancing the clock.
 - Pass measured elapsed seconds and the current budget to regulation. Include the budget in the final result even when a phase overruns it.
