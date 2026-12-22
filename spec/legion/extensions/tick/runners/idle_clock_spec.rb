@@ -114,6 +114,73 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator, 'idle clock reco
       expect(host.acknowledge_dream(tick_number: pending)).to include(success: false)
     end
 
+    it 'publishes the clock passed to storage only after the exact receipt commits' do
+      host.execute_tick(signals: [{ source_type: :human_direct }])
+      scoped_tick
+      allow(Time).to receive(:now).and_return(start + 5)
+      tick = scoped_tick.fetch(:tick_number)
+      before = host.idle_clock
+      saved = nil
+      result = host.acknowledge_dream(tick_number: tick) do |clock|
+        expect(clock).to be_frozen
+        expect(clock).to include(last_dream_deferred_at: micros, last_dream_completed_at: micros + 5_000_000)
+        expect(host.idle_clock).to eq(before)
+        expect(host.acknowledge_dream(tick_number: tick) { raise 'duplicate' }).to include(success: false)
+        saved = clock
+        allow(Time).to receive(:now).and_return(start + 15)
+        true
+      end
+      expect(result).to eq(success: true, status: :completed)
+      expect(host.idle_clock).to eq(saved)
+      expect(host.acknowledge_dream(tick_number: tick) { raise 'replay' }).to include(success: false)
+    end
+
+    it 'leaves deferred timing unchanged on missing, rejected and interrupted writes' do
+      host.execute_tick(signals: [{ source_type: :human_direct }])
+      tick = scoped_tick.fetch(:tick_number)
+      pending = host.idle_clock
+      [nil, false, { recorded: false }].each do |decision|
+        expect(host.acknowledge_dream(tick_number: tick) { decision }).to eq(success: false, reason: :journal_rejected)
+        expect(host.idle_clock).to eq(pending)
+      end
+      failure = IOError.new('interrupted storage')
+      expect { host.acknowledge_dream(tick_number: tick) { raise failure } }.to(raise_error { |error| expect(error).to equal(failure) })
+      expect(host.idle_clock).to eq(pending)
+      expect(host.acknowledge_dream(tick_number: tick) { true }).to include(success: true)
+    end
+
+    it 'keeps the same tick reserved during storage without locking readers or a second host' do
+      host.execute_tick(signals: [{ source_type: :human_direct }])
+      tick = scoped_tick.fetch(:tick_number)
+      competing = nil
+      signal = Queue.new
+      result = host.acknowledge_dream(tick_number: tick) do |clock|
+        expect(host.awaiting_dream?(tick_number: tick)).to be(true)
+        competing = Thread.new do
+          signal << host.acknowledge_dream(tick_number: tick) { raise 'duplicate write' }
+          host.execute_tick
+        end
+        expect(signal.pop(timeout: 2)).to include(success: false)
+        expect(client.execute_tick).to include(tick_number: 1)
+        expect(host.tick_status.fetch(:tick_count)).to eq(tick)
+        expect(host.idle_clock).not_to eq(clock)
+        true
+      end
+      expect(result).to include(success: true)
+      expect(competing.value).to include(tick_number: tick + 1)
+      expect(host.idle_clock).to include(last_dream_completed_at: micros)
+    end
+
+    it 'refuses a recursive mode change during a journal commit and releases the reservation on failure' do
+      host.execute_tick(signals: [{ source_type: :human_direct }])
+      tick = scoped_tick.fetch(:tick_number)
+      expect do
+        host.acknowledge_dream(tick_number: tick) { host.set_mode(mode: :full_active) }
+      end.to raise_error(ThreadError, /journal commit/)
+      expect(host.idle_clock).to include(last_dream_completed_at: nil, last_dream_deferred_at: micros)
+      expect(host.execute_tick).to include(tick_number: tick + 1)
+    end
+
     it 'keeps an unconfirmed narration deferred after restart or a subsequent tick' do
       host.execute_tick(signals: [{ source_type: :human_direct }])
       result = scoped_tick

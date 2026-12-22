@@ -16,15 +16,7 @@ module Legion
           def idle_clock(**)
             return if is_a?(Module) || @mode_forced
 
-            state = tick_state
-            return unless state.last_signal_at && IDLE_MODES.value?(state.mode)
-
-            clock = { mode: state.mode.name }
-            IDLE_TIMES.each do |key|
-              time = state.public_send(key)
-              clock[key] = time && Legion::Extensions::Tick::Helpers::Timing.microseconds(time: time)
-            end
-            clock
+            tick_state.idle_clock
           end
 
           def restore_idle_clock(clock:, **)
@@ -43,7 +35,21 @@ module Legion
 
           def acknowledge_dream(tick_number:, **)
             return { success: false, reason: :stale_dream } if is_a?(Module) || @mode_forced
-            return { success: false, reason: :stale_dream } unless tick_state.acknowledge_dream!(tick_number: tick_number)
+
+            reason = :stale_dream
+            accepted = tick_state.acknowledge_dream!(tick_number: tick_number) do |at, previous|
+              next true unless block_given?
+
+              reason = :journal_rejected
+              clock = idle_clock
+              next false unless clock
+
+              timing = Legion::Extensions::Tick::Helpers::Timing
+              clock[:last_dream_completed_at] = timing.microseconds(time: at)
+              clock[:last_dream_deferred_at] = previous && timing.microseconds(time: previous)
+              yield clock.freeze
+            end
+            return { success: false, reason: reason } unless accepted
 
             { success: true, status: :completed }
           end

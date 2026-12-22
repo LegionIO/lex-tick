@@ -5,6 +5,7 @@
 - Let a dedicated host credit a scoped dream once, after the host rechecks its owner and records the journal. Skipped observations and delegated maintenance keep their own phase outcomes. Stale reviews, failed narration and missing acknowledgments retain deferred backoff.
 - Report a stale dream without exposing private context. Invalidate queued work when its host binding changes.
 - Keep the GAIA 0.10.0 heartbeat working during upgrades. A revoked binding cannot fall back to an older host.
+- Let a host commit the projected idle clock together with the journal receipt. Rejecting or interrupting that write leaves the dream deferred. Concurrent acknowledgments cannot repeat the write.
 
 ### Changed
 - Bind the heartbeat at host startup and submit at most one local Executive or Language job per heartbeat. Language receives only an operation ID. A deferred narration earns completion only after the current journal is recorded.

@@ -33,6 +33,11 @@ lets it recheck the pending review before appending the journal.
 After the host rechecks the owner, scope and current evidence and stores the
 journal entry, call `host.acknowledge_dream(tick_number: result.fetch(:tick_number))`
 on the same dedicated host. A successful acknowledgment credits that review once.
+For durable storage, supply a block to `acknowledge_dream`. It receives the frozen
+clock that would follow a successful write. Return `true` only after the review,
+clock and any authorized work have committed together. A rejection or exception
+keeps deferred backoff. The block may inspect the host but must leave tick and
+mode changes to the scheduler.
 Missing observations, delegated maintenance and private promotion exclusions keep
 their own phase statuses. A stale review returns `success: false` and
 `status: :stale_dream` from the heartbeat.

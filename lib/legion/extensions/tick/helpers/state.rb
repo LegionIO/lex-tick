@@ -25,6 +25,7 @@ module Legion
             @last_dream_completed_at = nil
             @last_dream_deferred_at = nil
             @journal_lock = Mutex.new
+            @journal_ready = ConditionVariable.new
             @phase_results = {}
             @current_phase = nil
             @mode_history = [{ mode: mode, at: Time.now.utc }]
@@ -39,8 +40,10 @@ module Legion
 
           # The orchestrator classifies the batch once under the tick's policy.
           def record_activity(high_salience:, **)
-            @last_signal_at = Time.now.utc
-            @last_high_salience_at = @last_signal_at if high_salience
+            change_clock do
+              @last_signal_at = Time.now.utc
+              @last_high_salience_at = @last_signal_at if high_salience
+            end
           end
 
           def record_phase(phase:, result:, **)
@@ -49,7 +52,7 @@ module Legion
           end
 
           def increment_tick(**)
-            @journal_lock.synchronize do
+            change_clock do
               @tick_count += 1
               @pending_journal = nil
             end
@@ -58,12 +61,12 @@ module Legion
           end
 
           def transition_to(new_mode:, history_limit: settings[:mode_history_limit], **)
-            return if new_mode == @mode
-
             raise ArgumentError, 'invalid tick mode' unless Legion::Extensions::Tick::Helpers::Constants::MODES.include?(new_mode)
 
-            Legion::Extensions::Tick::Helpers::Timing.validate_history_limit!(limit: history_limit)
-            @journal_lock.synchronize do
+            change_clock do
+              return if new_mode == @mode
+
+              Legion::Extensions::Tick::Helpers::Timing.validate_history_limit!(limit: history_limit)
               @pending_journal = nil
               @mode = new_mode
             end
@@ -73,13 +76,13 @@ module Legion
           end
 
           def record_dream_completed(**)
-            @journal_lock.synchronize { complete_journal! }
+            change_clock { complete_journal!(at: Time.now.utc) }
           end
 
           def record_dream_deferred(awaiting_journal: false, **)
             # Back off even if the owner rejects the proposed entry or stops
             # before appending it. Only this host's current tick can be credited.
-            @journal_lock.synchronize do
+            change_clock do
               @pending_journal = awaiting_journal ? { tick: @tick_count, previous: @last_dream_deferred_at } : nil
               @last_dream_deferred_at = Time.now.utc
             end
@@ -90,12 +93,38 @@ module Legion
           end
 
           def acknowledge_dream!(tick_number:, **)
-            @journal_lock.synchronize do
-              return false unless current_journal?(tick_number: tick_number)
+            pending = @journal_lock.synchronize do
+              return false if @journal_writer || !current_journal?(tick_number: tick_number)
 
-              @last_dream_deferred_at = @pending_journal.fetch(:previous)
-              complete_journal!
-              true
+              @journal_writer = Thread.current
+              @pending_journal
+            end
+            at = Time.now.utc
+            committed = !block_given? || yield(at, pending.fetch(:previous)).equal?(true)
+          ensure
+            if pending
+              @journal_lock.synchronize do
+                if committed
+                  @last_dream_deferred_at = pending.fetch(:previous)
+                  complete_journal!(at: at)
+                end
+                @journal_writer = nil
+                @journal_ready.broadcast
+              end
+            end
+          end
+
+          def idle_clock(**)
+            @journal_lock.synchronize do
+              timing = Legion::Extensions::Tick::Helpers::Timing
+              return unless @last_signal_at && timing::IDLE_MODES.value?(@mode)
+
+              clock = { mode: @mode.name }
+              timing::IDLE_TIMES.each do |key|
+                time = public_send(key)
+                clock[key] = time && timing.microseconds(time: time)
+              end
+              clock
             end
           end
 
@@ -150,9 +179,18 @@ module Legion
 
           private
 
-          def complete_journal!
+          def change_clock
+            @journal_lock.synchronize do
+              raise ThreadError, 'cannot change tick state inside a journal commit' if @journal_writer == Thread.current
+
+              @journal_ready.wait(@journal_lock) while @journal_writer
+              yield
+            end
+          end
+
+          def complete_journal!(at:)
             @pending_journal = nil
-            @last_dream_completed_at = Time.now.utc
+            @last_dream_completed_at = at
           end
 
           def current_journal?(tick_number:)
