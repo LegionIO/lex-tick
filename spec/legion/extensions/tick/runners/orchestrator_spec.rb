@@ -41,6 +41,30 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator do
   end
 
   describe '#idle_transition' do
+    it 'reports a due transition at debug level without logging empty polls or applying the transition' do
+      now = Time.now.utc
+      allow(Time).to receive(:now) { now }
+      client.execute_tick(signals: [{ source_type: :human_direct, value: 'private input' }])
+      events = []
+      allow(client.log).to receive(:debug) { |&message| events << message.call }
+      expect(client.log).not_to receive(:info)
+      3.times { expect(client.idle_transition).to include(due: false) }
+      expect(events).to be_empty
+      now += Legion::Extensions::Tick.default_settings[:active_timeout]
+      expect(client.idle_transition).to include(due: true, mode: :sentinel)
+      expect(client.tick_status).to include(mode: :full_active, tick_count: 1)
+      expect(events).to eq(['[tick] action=idle_transition due=true current=full_active target=sentinel reason=threshold'])
+    end
+
+    it 'distinguishes an override from an already active dream' do
+      active = Legion::Extensions::Tick::Client.new(mode: :dormant_active)
+      client.set_mode(mode: :sentinel)
+      expect(client.log).to receive(:debug) { |&message| expect(message.call).to include('target=sentinel reason=forced') }
+      expect(active.log).to receive(:debug) { |&message| expect(message.call).to include('target=dormant_active reason=dream_active') }
+      expect(client.idle_transition).to include(due: true, mode: :sentinel)
+      expect(active.idle_transition).to include(due: true, mode: :dormant_active)
+    end
+
     it 'uses the same idle and backoff clocks as execution without advancing the tick' do
       now = Time.now.utc
       started = now

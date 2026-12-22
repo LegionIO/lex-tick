@@ -44,6 +44,9 @@ and any one-cycle override intact.
 
 At debug level, Tick reports phase starts, durations, missing prerequisites, worker
 pickup delay and discarded work after a host change. Routine empty ticks stay quiet.
+An `idle_transition` message identifies the due mode and whether a threshold,
+one-tick override or active dream made it due. The check leaves the mode and
+tick number unchanged. A restored clock reports its mode without its timestamps.
 At info level, `action=submit` with `status=queued` records Dispatch acceptance.
 The runner reports task completion. A scoped review gets `action=acknowledge`
 with `status=completed` only after the host accepts the journal.

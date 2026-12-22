@@ -14,6 +14,16 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator, 'idle clock reco
 
   before { allow(Time).to receive(:now).and_return(start) }
 
+  it 'reports each restored clock once, excludes timestamps and leaves an already active clock quiet' do
+    expect(host.log).to receive(:warn).with('[tick] action=restore_idle_clock status=rejected reason=invalid_clock')
+    expect(host.log).to receive(:debug).once do |&message|
+      expect(message.call).to eq('[tick] action=restore_idle_clock status=restored mode=full_active')
+    end
+    expect(host.restore_idle_clock(clock: { note: 'private' })).to include(reason: :invalid_clock)
+    expect(host.restore_idle_clock(clock: clock)).to include(success: true)
+    expect(host.restore_idle_clock(clock: clock)).to include(reason: :already_active)
+  end
+
   it 'keeps recovery off the shared runner, job and route surfaces' do
     helpers = %i[idle_clock restore_idle_clock awaiting_dream? acknowledge_dream]
     expect(described_class.instance_methods(false) & helpers).to be_empty

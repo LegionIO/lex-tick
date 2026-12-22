@@ -101,7 +101,10 @@ module Legion
           # an override, advancing the clock or starting another timer.
           def idle_transition(**)
             state = tick_state
-            return { success: true, due: true, mode: state.mode } if @mode_forced || state.mode == :dormant_active
+            if @mode_forced || state.mode == :dormant_active
+              log.debug { "[tick] action=idle_transition due=true target=#{state.mode} reason=#{@mode_forced ? :forced : :dream_active}" }
+              return { success: true, due: true, mode: state.mode }
+            end
 
             timing = state.settings
             Legion::Extensions::Tick::Helpers::Timing.validate!(settings: timing)
@@ -109,7 +112,9 @@ module Legion
             target = Legion::Extensions::Tick::Helpers::Timing.next_mode(
               state: state, activity: activity, timing: timing, dream_complete: false
             )
-            { success: true, due: target != state.mode, mode: target }
+            due = target != state.mode
+            log.debug { "[tick] action=idle_transition due=true current=#{state.mode} target=#{target} reason=threshold" } if due
+            { success: true, due: due, mode: target }
           end
 
           def tick_status(**)
@@ -118,6 +123,7 @@ module Legion
 
           def set_mode(mode:, **)
             unless Legion::Extensions::Tick::Helpers::Constants::MODES.include?(mode)
+              log.warn '[tick] action=set_mode status=rejected reason=invalid_mode'
               return { success: false, error: :invalid_mode, valid_modes: Legion::Extensions::Tick::Helpers::Constants::MODES }
             end
 

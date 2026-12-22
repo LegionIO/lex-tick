@@ -22,7 +22,13 @@ module Legion
           def restore_idle_clock(clock:, **)
             return { success: false, reason: :already_active } if is_a?(Module) || @mode_forced
 
-            tick_state.restore_idle_clock(clock: clock)
+            result = tick_state.restore_idle_clock(clock: clock)
+            if result[:success]
+              log.debug { "[tick] action=restore_idle_clock status=restored mode=#{tick_state.mode}" }
+            elsif result[:reason] == :invalid_clock
+              log.warn '[tick] action=restore_idle_clock status=rejected reason=invalid_clock'
+            end
+            result
           end
 
           # The host revalidates the scope and appends the journal entry.
