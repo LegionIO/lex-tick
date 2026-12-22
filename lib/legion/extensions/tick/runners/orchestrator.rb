@@ -1,138 +1,185 @@
 # frozen_string_literal: true
 
+require 'legion/logging'
+require 'legion/extensions/tick/helpers/constants'
+require 'legion/extensions/tick/helpers/state'
+require 'legion/extensions/tick/helpers/timing'
+
 module Legion
   module Extensions
     module Tick
       module Runners
         module Orchestrator
-          include Legion::Extensions::Helpers::Lex if Legion::Extensions.const_defined?(:Helpers, false) &&
-                                                      Legion::Extensions::Helpers.const_defined?(:Lex, false)
+          extend self
+          include Legion::Logging::Helper
+          include Legion::Extensions::Tick::Helpers::Timing
 
-          def self.remote_invocable?
-            false
+          # The host injects Lex during discovery. Standalone clients mix in
+          # these operations without loading the host or its definition DSL.
+          if Legion::Extensions.const_defined?(:Definitions, false)
+            extend Legion::Extensions::Definitions
+
+            definition :execute_tick,
+                       desc:             'Run a bounded phase schedule and report its results.',
+                       remote_invocable: false,
+                       mcp_exposed:      false,
+                       inputs:           {
+                         signals: { type: :array }, phase_handlers: { type: :hash }, enabled_optional_phases: { type: :array }
+                       },
+                       outputs:          {
+                         success: { type: :boolean }, tick_number: { type: :integer }, mode: { type: :symbol }, elapsed: { type: :float },
+                         phases_scheduled: { type: :array }, phases_executed: { type: :array }, phases_skipped: { type: :array },
+                         results: { type: :hash }, identity: { type: :string }, conversation_id: { type: :string }, exchange_id: { type: :string }
+                       }
+            definition :evaluate_mode_transition,
+                       desc:             'Apply the next transition, including emergency promotion or dream completion.',
+                       remote_invocable: false,
+                       mcp_exposed:      false,
+                       inputs:           { signals: { type: :array }, emergency: { type: :symbol }, dream_complete: { type: :boolean } },
+                       outputs:          {
+                         success: { type: :boolean }, transitioned: { type: :boolean }, new_mode: { type: :symbol },
+                         previous_mode: { type: :symbol }, current_mode: { type: :symbol }, reason: { type: :symbol }
+                       }
+            definition :idle_transition,
+                       desc:             'Check the next idle mode without consuming a forced tick.',
+                       remote_invocable: false,
+                       mcp_exposed:      false,
+                       inputs:           {},
+                       outputs:          { success: { type: :boolean }, due: { type: :boolean }, mode: { type: :symbol } }
+            definition :tick_status,
+                       desc:             'Report the current mode, signal history and tick progress.',
+                       remote_invocable: false,
+                       mcp_exposed:      false,
+                       inputs:           {},
+                       outputs:          {
+                         success: { type: :boolean }, mode: { type: :symbol }, tick_count: { type: :integer }, current_phase: { type: :symbol },
+                         last_signal_at: { type: :time }, last_high_salience_at: { type: :time }, last_dream_completed_at: { type: :time },
+                         last_dream_deferred_at: { type: :time }, phases_completed: { type: :array }
+                       }
+            definition :set_mode,
+                       desc:             'Force a valid mode for one tick.',
+                       remote_invocable: false,
+                       mcp_exposed:      false,
+                       inputs:           { mode: { type: :symbol, required: true } },
+                       outputs:          { success: { type: :boolean }, mode: { type: :symbol }, error: { type: :symbol }, valid_modes: { type: :array } }
           end
 
           def execute_tick(signals: [], phase_handlers: {}, enabled_optional_phases: [], **context)
-            Helpers::Constants.validate_optional_phases(enabled_optional_phases)
-            if defined?(Legion::Telemetry::OpenInference)
-              state = tick_state
-              Legion::Telemetry::OpenInference.agent_span(
-                name: "tick-#{state.tick_count + 1}", mode: state.mode,
-                phase_count: Helpers::Constants.phases_for_mode(state.mode, enabled_optional_phases: enabled_optional_phases).size,
-                budget_ms: (Helpers::Constants.tick_budget(state.mode) * 1000).round
-              ) do |_span|
-                execute_tick_impl(signals: signals, phase_handlers: phase_handlers, enabled_optional_phases: enabled_optional_phases, **context)
-              end
-            else
-              execute_tick_impl(signals: signals, phase_handlers: phase_handlers, enabled_optional_phases: enabled_optional_phases, **context)
+            Legion::Extensions::Tick::Helpers::Constants.validate_optional_phases(phases: enabled_optional_phases)
+            state = tick_state
+            timing = state.settings
+            Legion::Extensions::Tick::Helpers::Timing.validate!(settings: timing)
+            prepare_tick(state: state, signals: signals, timing: timing)
+            phases = Legion::Extensions::Tick::Helpers::Constants.phases_for_mode(
+              mode: state.mode, enabled_optional_phases: enabled_optional_phases
+            )
+            budget = timing[:tick_budgets][state.mode]
+            history_limit = timing[:mode_history_limit]
+            with_tick_span(state: state, phase_count: phases.size, budget: budget) do |_span|
+              execute_tick_impl(state: state, phases: phases, budget: budget, signals: signals, history_limit: history_limit,
+                                phase_handlers: phase_handlers, context: context)
             end
           end
 
-          def evaluate_mode_transition(signals: [], emergency: nil, dream_complete: false, **) # rubocop:disable Metrics/CyclomaticComplexity, Metrics/MethodLength, Metrics/PerceivedComplexity
+          def evaluate_mode_transition(signals: [], emergency: nil, dream_complete: false, **)
             state = tick_state
-            previous_mode = state.mode
-
-            # Emergency promotion
-            if emergency && Helpers::Constants::EMERGENCY_TRIGGERS.include?(emergency)
+            if Legion::Extensions::Tick::Helpers::Constants::EMERGENCY_TRIGGERS.include?(emergency)
+              previous_mode = state.mode
               log.warn "[tick] emergency promotion triggered: #{emergency}"
-              state.transition_to(:full_active)
-              return { transitioned: true, new_mode: :full_active, previous_mode: previous_mode, reason: :emergency }
+              state.transition_to(new_mode: :full_active)
+              return { success: true, transitioned: true, new_mode: :full_active, previous_mode: previous_mode, reason: :emergency }
             end
 
-            # Check signal-based promotions
-            max_salience = signals.map { |s| s.is_a?(Hash) ? (s[:salience] || 0.0) : 0.0 }.max || 0.0
-            has_human = signals.any? { |s| s.is_a?(Hash) && s[:source_type] == :human_direct }
+            timing = state.settings
+            Legion::Extensions::Tick::Helpers::Timing.validate!(settings: timing)
+            activity = signal_activity(signals: signals, timing: timing)
+            apply_transition(state: state, activity: activity, timing: timing, dream_complete: dream_complete)
+          end
 
-            new_mode = case state.mode
-                       when :dormant
-                         if has_human || max_salience >= Helpers::Constants::HIGH_SALIENCE_THRESHOLD
-                           :full_active
-                         elsif signals.any?
-                           :sentinel
-                         elsif state.seconds_since_signal >= Helpers::Constants::DREAM_IDLE_THRESHOLD && dream_backoff_elapsed?(state)
-                           :dormant_active
-                         else
-                           :dormant
-                         end
-                       when :dormant_active
-                         if max_salience >= Helpers::Constants::HIGH_SALIENCE_THRESHOLD || has_human
-                           :full_active
-                         elsif dream_complete
-                           state.record_dream_completed
-                           :dormant
-                         else
-                           :dormant_active
-                         end
-                       when :sentinel
-                         if has_human || max_salience >= Helpers::Constants::HIGH_SALIENCE_THRESHOLD
-                           :full_active
-                         elsif state.seconds_since_signal >= Helpers::Constants::SENTINEL_TIMEOUT
-                           :dormant
-                         elsif state.seconds_since_signal >= Helpers::Constants::SENTINEL_TO_DREAM_THRESHOLD &&
-                               dream_backoff_elapsed?(state)
-                           :dormant_active
-                         else
-                           :sentinel
-                         end
-                       when :full_active
-                         if full_active_cooldown_elapsed(state) >= Helpers::Constants::ACTIVE_TIMEOUT
-                           :sentinel
-                         else
-                           :full_active
-                         end
-                       end
+          # A host may have many independent tick clients. Peek without consuming
+          # an override, advancing the clock or starting another timer.
+          def idle_transition(**)
+            state = tick_state
+            return { success: true, due: true, mode: state.mode } if @mode_forced || state.mode == :dormant_active
 
-            if new_mode == state.mode
-              { transitioned: false, current_mode: state.mode }
-            else
-              state.transition_to(new_mode)
-              log.info "[tick] mode transition: #{previous_mode} -> #{new_mode} (threshold)"
-              { transitioned: true, new_mode: new_mode, previous_mode: previous_mode, reason: :threshold }
-            end
+            timing = state.settings
+            Legion::Extensions::Tick::Helpers::Timing.validate!(settings: timing)
+            activity = signal_activity(signals: [], timing: timing)
+            target = Legion::Extensions::Tick::Helpers::Timing.next_mode(
+              state: state, activity: activity, timing: timing, dream_complete: false
+            )
+            { success: true, due: target != state.mode, mode: target }
           end
 
           def tick_status(**)
-            status = tick_state.to_h
+            status = tick_state.to_h.merge(success: true)
             log.debug "[tick] status query: mode=#{status[:mode]} tick_count=#{status[:tick_count]}"
             status
           end
 
           def set_mode(mode:, **)
-            unless Helpers::Constants::MODES.include?(mode)
-              log.warn "[tick] invalid mode requested: #{mode}"
-              return { error: :invalid_mode, valid_modes: Helpers::Constants::MODES }
+            unless Legion::Extensions::Tick::Helpers::Constants::MODES.include?(mode)
+              return { success: false, error: :invalid_mode, valid_modes: Legion::Extensions::Tick::Helpers::Constants::MODES }
             end
 
             previous = tick_state.mode
-            tick_state.transition_to(mode)
+            tick_state.transition_to(new_mode: mode)
             @mode_forced = true
-            log.info "[tick] mode forced: #{previous} -> #{mode}"
-            { mode: mode }
+            log.info "[tick] mode forced: #{previous} -> #{mode} for one tick"
+            { success: true, mode: mode }
           end
 
           private
 
-          def execute_tick_impl(signals:, phase_handlers:, enabled_optional_phases:, **context)
-            state = tick_state
+          def prepare_tick(state:, signals:, timing:)
+            activity = signal_activity(signals: signals, timing: timing)
             state.increment_tick
+            state.record_activity(high_salience: activity[:high]) if activity[:present]
 
-            max_salience = signals.map { |s| s.is_a?(Hash) ? (s[:salience] || 0.0) : 0.0 }.max || 0.0
-            has_human = signals.any? { |s| s.is_a?(Hash) && s[:source_type] == :human_direct }
-            state.record_signal(salience: max_salience, source_type: (has_human ? :human_direct : nil)) unless signals.empty?
+            log.debug "[tick] ##{state.tick_count} starting | mode=#{state.mode} signals=#{signals.size} max_salience=#{activity[:salience].round(2)}"
 
-            log.debug "[tick] ##{state.tick_count} starting | mode=#{state.mode} signals=#{signals.size} max_salience=#{max_salience.round(2)}"
-
-            # Skip automatic mode evaluation for the one tick following a forced set_mode call.
-            # @mode_forced is set by set_mode and cleared here so the force lasts exactly one cycle.
+            # A forced mode overrides exactly one automatic evaluation.
             if @mode_forced
               log.debug "[tick] ##{state.tick_count} skipping mode evaluation (mode forced to #{state.mode})"
               @mode_forced = false
             else
-              evaluate_mode_transition(signals: signals)
+              apply_transition(state: state, activity: activity, timing: timing)
             end
+          end
 
-            phases = Helpers::Constants.phases_for_mode(state.mode, enabled_optional_phases: enabled_optional_phases)
-            budget = Helpers::Constants.tick_budget(state.mode)
+          def signal_activity(signals:, timing:)
+            maximum = signals.map { |signal| signal.is_a?(Hash) ? (signal[:salience] || 0.0) : 0.0 }.max || 0.0
+            direct = signals.any? { |signal| signal.is_a?(Hash) && signal[:source_type] == :human_direct }
+            high = direct || (!signals.empty? && maximum >= timing[:high_salience_threshold])
+            { present: !signals.empty?, high: high, salience: maximum }
+          end
+
+          def apply_transition(state:, activity:, timing:, dream_complete: false)
+            previous = state.mode
+            target = Legion::Extensions::Tick::Helpers::Timing.next_mode(
+              state: state, activity: activity, timing: timing, dream_complete: dream_complete
+            )
+            return { success: true, transitioned: false, current_mode: previous } if target == previous
+
+            state.record_dream_completed if previous == :dormant_active && target == :dormant
+            state.transition_to(new_mode: target, history_limit: timing[:mode_history_limit])
+            log.info "[tick] mode transition: #{previous} -> #{target} (threshold)"
+            { success: true, transitioned: true, new_mode: target, previous_mode: previous, reason: :threshold }
+          end
+
+          def with_tick_span(state:, phase_count:, budget:, &)
+            # The optional LegionIO host supplies OpenInference. Standalone clients can run without it.
+            if defined?(Legion::Telemetry::OpenInference)
+              Legion::Telemetry::OpenInference.agent_span(
+                name: "tick-#{state.tick_count}", mode: state.mode,
+                phase_count: phase_count, budget_ms: (budget * 1000).round, &
+              )
+            else
+              yield(nil)
+            end
+          end
+
+          def execute_tick_impl(state:, phases:, budget:, signals:, phase_handlers:, context:, history_limit:)
             start_time = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
             ctx = {
               budget:         budget,
@@ -142,13 +189,14 @@ module Legion
               context:        context
             }
             results = run_phases(phases, state, ctx)
-            finish_dream_cycle(state, phases, results)
+            finish_dream_cycle(state: state, phases: phases, results: results, history_limit: history_limit)
 
             total_elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - start_time
             skipped = phases - results.keys
             log_tick_complete(state, results, phases, total_elapsed, skipped)
 
             {
+              success:          true,
               tick_number:      state.tick_count,
               mode:             state.mode,
               phases_scheduled: phases,
@@ -156,14 +204,18 @@ module Legion
               phases_skipped:   skipped,
               results:          results,
               elapsed:          total_elapsed
-            }
+            }.merge(context.slice(:identity, :conversation_id, :exchange_id))
           rescue StandardError => e
-            log.error "[tick] execution failed: #{e.class}: #{e.message}"
-            if state.mode == :dormant_active
-              state.record_dream_deferred
-              state.transition_to(:dormant)
-            end
+            handle_exception(e, level: :error, handled: false, operation: 'tick.orchestrator.execute_tick',
+                                tick: state.tick_count, mode: state.mode)
             raise
+          ensure
+            # Finished dreams have already switched to dormant. If a handler
+            # interrupted the cycle, back off before propagating the exception.
+            if state.mode == :dormant_active && phases == Legion::Extensions::Tick::Helpers::Constants::DREAM_PHASES
+              state.record_dream_deferred
+              state.transition_to(new_mode: :dormant, history_limit: history_limit)
+            end
           end
 
           def run_phases(phases, state, ctx)
@@ -179,40 +231,39 @@ module Legion
               end
 
               result = run_single_phase(phase, ctx[:phase_handlers][phase], state, ctx[:signals], results, **ctx[:context])
-              state.record_phase(phase, result)
+              state.record_phase(phase: phase, result: result)
               results[phase] = result
             end
             results
           end
 
           def run_single_phase(phase, handler, state, signals, results, **context)
-            unavailable = optional_phase_unavailable(phase, handler, results)
-
             phase_start = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
-            result = unavailable || if handler
-                                      handler.call(state: state, signals: signals, prior_results: results, **context)
-                                    else
-                                      { status: :no_handler }
-                                    end
-            phase_elapsed = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - phase_start) * 1000).round(1)
+            unavailable = phase_unavailable(phase: phase, handler: handler, results: results)
+            result = unavailable || handler.call(**context, state: state, signals: signals, prior_results: results)
+            phase_elapsed = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - phase_start) * 1000).round(3)
             status = result.is_a?(Hash) ? (result[:status] || :ok) : :ok
             log.debug "[tick] ##{state.tick_count} phase=#{phase} status=#{status} (#{phase_elapsed}ms)"
-            result
+            unavailable ? result.merge(meaningful: false, elapsed_ms: phase_elapsed) : result
           end
 
-          def optional_phase_unavailable(phase, handler, results)
-            contract = Helpers::Constants::OPTIONAL_PHASES[phase]
+          def phase_unavailable(phase:, handler:, results:)
+            contract = Legion::Extensions::Tick::Helpers::Constants::OPTIONAL_PHASES[phase]
+            return { status: :no_handler } unless handler || contract
             return unless contract
             return { status: :unavailable, reason: :missing_handler } unless handler
 
-            missing = contract[:requires].select do |dependency|
-              result = results[dependency]
-              !result.is_a?(Hash) || result.empty? || result[:success] == false ||
-                Helpers::Constants::INCOMPLETE_PHASE_STATUSES.include?(result[:status])
-            end
+            missing = contract[:requires].reject { |dependency| phase_complete?(results[dependency]) }
             return if missing.empty?
 
             { status: :deferred, reason: :missing_prerequisites, phases: missing }
+          end
+
+          def phase_complete?(result)
+            result.is_a?(Hash) && result.any? &&
+              !result.values_at(:success, :meaningful).include?(false) &&
+              result.values_at(:error, :skipped, :skip, :deferred).none? &&
+              !Legion::Extensions::Tick::Helpers::Constants::INCOMPLETE_PHASE_STATUSES.include?(result[:status])
           end
 
           def log_tick_complete(state, results, phases, total_elapsed, skipped)
@@ -222,13 +273,13 @@ module Legion
                       "elapsed=#{(total_elapsed * 1000).round(1)}ms#{skipped_suffix}"
           end
 
-          def finish_dream_cycle(state, phases, results)
+          def finish_dream_cycle(state:, phases:, results:, history_limit:)
             return unless state.mode == :dormant_active
-            return unless phases == Helpers::Constants::DREAM_PHASES
+            return unless phases == Legion::Extensions::Tick::Helpers::Constants::DREAM_PHASES
 
             skipped = phases - results.keys
-            failed = failed_dream_phases(results)
-            state.transition_to(:dormant)
+            failed = results.reject { |_, result| phase_complete?(result) }.keys
+            state.transition_to(new_mode: :dormant, history_limit: history_limit)
             if skipped.empty? && failed.empty?
               state.record_dream_completed
               log.info '[tick] dream cycle complete; backing off to dormant'
@@ -238,36 +289,8 @@ module Legion
             end
           end
 
-          def failed_dream_phases(results)
-            results.each_with_object([]) do |(phase, result), failed|
-              unless result.is_a?(Hash) && !result.empty?
-                failed << phase
-                next
-              end
-
-              status = result[:status]
-              incomplete = Helpers::Constants::INCOMPLETE_PHASE_STATUSES.include?(status)
-              failed << phase if incomplete || result[:success] == false
-            end
-          end
-
-          def full_active_cooldown_elapsed(state)
-            if state.last_high_salience_at
-              state.seconds_since_high_salience
-            elsif state.last_signal_at
-              state.seconds_since_signal
-            else
-              Helpers::Constants::ACTIVE_TIMEOUT
-            end
-          end
-
-          def dream_backoff_elapsed?(state)
-            state.seconds_since_dream_completed >= Helpers::Constants::DREAM_BACKOFF_INTERVAL &&
-              state.seconds_since_dream_deferred >= Helpers::Constants::DREAM_BACKOFF_INTERVAL
-          end
-
           def tick_state
-            @tick_state ||= Helpers::State.new
+            @tick_state ||= Legion::Extensions::Tick::Helpers::State.new
           end
         end
       end

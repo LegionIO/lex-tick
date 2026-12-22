@@ -1,41 +1,32 @@
 # frozen_string_literal: true
 
+require 'digest/sha2'
+require 'legion/extensions/tick/helpers/timing'
+
 module Legion
   module Extensions
     module Tick
       module Helpers
         module Jitter
-          MAX_JITTER_CAP = 900 # seconds (15 minutes)
+          # This module is also callable without an actor receiver.
+          extend Legion::Settings::Helper
 
           module_function
 
-          # Returns a deterministic integer jitter offset (seconds) for the given task name
-          # and interval. The offset is in the range [0, max_jitter) where max_jitter is
-          # 10% of the interval, capped at MAX_JITTER_CAP (15 minutes).
-          #
-          # The same task_name always produces the same offset, so all nodes handling the
-          # same named task will sleep the same initial amount — preventing thundering herd
-          # while keeping execution predictable.
-          def deterministic_jitter(task_name, interval_seconds)
-            max_jitter = [interval_seconds * 0.1, MAX_JITTER_CAP].min.to_i
-            return 0 if max_jitter < 1
-
-            task_name.to_s.hash.abs % max_jitter
-          end
-
-          # Returns true when jitter is enabled via settings (default: true).
-          def jitter_enabled?
-            setting = begin
-              Legion::Settings[:tick]
-            rescue StandardError => _e
-              nil
+          # Ruby randomizes String#hash across processes. A stable digest
+          # preserves the initial offset for the same task after a restart.
+          def deterministic_jitter(task_name:, interval_seconds:, **)
+            ratio = settings[:jitter_ratio]
+            cap = settings[:jitter_cap]
+            raise ArgumentError, 'tick.jitter_ratio must be a fraction' unless Legion::Extensions::Tick::Helpers::Timing.fraction?(value: ratio)
+            unless cap.is_a?(Integer) && cap.between?(1, Legion::Extensions::Tick::MAX_JITTER_SECONDS)
+              raise ArgumentError, "tick.jitter_cap must be an integer from 1 to #{Legion::Extensions::Tick::MAX_JITTER_SECONDS}"
             end
-            return true if setting.nil?
 
-            tick_hash = setting.is_a?(Hash) ? setting : nil
-            return true if tick_hash.nil?
+            maximum = [interval_seconds * ratio, cap].min.to_i
+            return 0 if maximum < 1
 
-            tick_hash.fetch(:jitter_enabled, true)
+            Digest::SHA256.hexdigest(task_name.to_s).to_i(16) % maximum
           end
         end
       end

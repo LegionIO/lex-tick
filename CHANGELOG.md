@@ -1,5 +1,41 @@
 # Changelog
 
+## [0.1.21] - 2026-12-18
+### Added
+- Export a minimal idle clock from a dedicated Tick client or GAIA host. Restore a validated clock once on a fresh host so active cooldown and dream backoff survive a restart without replaying signals, phase results or forced modes.
+
+### Changed
+- Check `extensions.tick.enabled` before each heartbeat. Disabling a running timer skips queued callbacks until re-enabled. A cancelled timer stays stopped.
+- Expose a read-only idle transition check so a host can service individual dream cycles on the existing timer.
+- Configure retained mode changes with `extensions.tick.mode_history_limit`, defaulting to 50 entries. Remove unused per-phase allocations and the unused emergency latency estimate.
+- Read live mode timeouts, dream idle and backoff windows, salience threshold and per-mode tick budgets from `extensions.tick`. Validate one snapshot before changing state and retain the existing mode budgets as hard ceilings.
+- Use `extensions.tick.heartbeat_interval` for both standalone and GAIA heartbeats. Move existing agent cadence overrides to this key. Reject invalid intervals and jitter switches before scheduling.
+- Register Tick defaults once so partial overrides, scoped settings and reloads work for standalone clients and GAIA. Preserve deterministic jitter and the 900-second ceiling.
+- Declare local runner inputs and outputs, return an explicit success flag and keep exposure settings out of the job catalog. Report pending idle demotion even when an active client has no signal history.
+- Keep cadence and cancellation on the heartbeat actor. Exclude only the heartbeat from route generation.
+- Return invalid modes as validation failures. Report the original execution exception with its tick and mode, then propagate it after dream cleanup.
+- Use one heartbeat actor and submit due goal steps to Executive through the host dispatcher and Ingress.
+- Remove the second timer, local registration, receipt queue and custom exception handling.
+- Keep the standalone bundle independent of the host gem and exercise the timer and job handoff against test doubles.
+
+## [0.1.20] - 2026-12-18
+### Added
+- Run one coalesced executive wake on a separate local timer. The runner requires the current registration capability and has no HTTP route, MCP tool, or subscription.
+- Preserve the sole heartbeat while a private operation is busy. Closing or replacing a registration invalidates its worker.
+
+### Changed
+- Honor the registered GAIA heartbeat interval and pass `scheduled: true` to registered agents. Standalone ticks and synchronous legacy agents retain their own dispatch paths.
+- Configure standalone heartbeat and worker cadence under `extensions.tick`. Move `tick.jitter_enabled` to `extensions.tick.jitter_enabled`. Every now manages the initial delay.
+- Require legion-logging 1.5.0 and legion-settings 1.4.5 or newer. Exercise real LegionIO actor dispatch in development.
+
+## [0.1.19] - 2026-12-18
+### Fixed
+- Run the full active schedule on the first direct human turn from dormant or dreaming mode. Keep the existing tick budget, forced mode, ambient transitions and idle demotion.
+- Restore explicit opt-in for global workspace and metacognition. Missing or incomplete prerequisites defer optional work within the existing budget.
+- Report the actual schedule and caller-supplied correlation IDs, measure elapsed time with a monotonic clock, and back off incomplete dreams without claiming completion.
+- Accept named mode and phase arguments in the schedule and state helpers.
+- Load the standalone tick client's logging dependency without requiring a framework boot.
+
 ## [0.1.18] - 2026-10-29
 ### Added
 - Explicit `enabled_optional_phases:` scheduling for `global_workspace` before action selection and `metacognition` after reflection, with unchanged defaults, mode restrictions, prerequisite checks, and budget accounting.

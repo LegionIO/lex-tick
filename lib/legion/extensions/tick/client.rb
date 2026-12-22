@@ -10,10 +10,10 @@ module Legion
     module Tick
       class Client
         include Legion::Logging::Helper
-        include Runners::Orchestrator
+        include Legion::Extensions::Tick::Runners::Orchestrator
 
         def initialize(mode: :dormant, **)
-          @tick_state = Helpers::State.new(mode: mode)
+          @tick_state = Legion::Extensions::Tick::Helpers::State.new(mode: mode)
         end
 
         private
