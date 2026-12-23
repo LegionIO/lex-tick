@@ -41,8 +41,10 @@ module Legion
           def active?(**) = @active == true && self.class.enabled && settings[:enabled] == true
           alias enabled? active?
 
-          # Every may already have enqueued a callback before disable or cancel.
+          # GAIA drains before the host cancels extension timers.
           def runner(**)
+            return if Legion::Settings[:client][:shutting_down] == true
+
             super() if active?
           end
 

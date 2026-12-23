@@ -21,6 +21,8 @@ module Legion
           def heartbeat(**)
             operation = Legion::Extensions::Tick::Helpers::Heartbeat.operation
             unless operation
+              return { success: false, status: 'task.skipped', reason: :shutting_down } if Legion::Settings[:client][:shutting_down] == true
+
               Legion::Extensions::Tick::Runners::Orchestrator.execute_tick(signals: [], phase_handlers: {})
               return { success: true, status: :standalone }
             end
@@ -37,6 +39,17 @@ module Legion
               submitted_id = job[:operation_id]
               submission = Legion::Extensions::Tick::Helpers::Heartbeat.submit_work(operation: operation, release: release, **job)
             end
+            if %i[not_started stale_heartbeat].include?(result[:error]) && Legion::Settings[:client][:shutting_down] == true
+              log.debug { '[tick] action=heartbeat status=skipped reason=shutting_down' } unless submission
+              submission || { success: false, status: 'task.skipped', reason: :shutting_down }
+            else
+              heartbeat_result(result: result, submission: submission)
+            end
+          end
+
+          private
+
+          def heartbeat_result(result:, submission:, **)
             if result[:error]
               log.warn '[tick] action=heartbeat status=failed reason=host_error'
               return { success: false, status: result[:error] }

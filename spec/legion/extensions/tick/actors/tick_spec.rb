@@ -41,6 +41,24 @@ RSpec.describe Legion::Extensions::Tick::Actor::Tick do
     expect(actor.time).to eq(2.75)
   end
 
+  it 'keeps the unbound standalone heartbeat when no shutdown was requested' do
+    expect(Legion::Settings[:client]).not_to have_key(:shutting_down)
+    expect(actor.runner { runner.heartbeat }).to eq(success: true, status: :standalone)
+  end
+
+  it 'does not enter Runner during shutdown and resumes after reload unless cancelled' do
+    schedule = actor.schedule
+    Legion::Settings.with_overlay({ client: { shutting_down: true } }) do
+      expect { |fire| actor.runner(&fire) }.not_to yield_control
+    end
+    Legion::Settings.with_overlay({ client: { shutting_down: false } }) do
+      expect(actor.schedule).to equal(schedule)
+      expect { |fire| actor.runner(&fire) }.to yield_with_args(:heartbeat)
+    end
+    Legion::Settings.with_overlay({ client: { shutting_down: true } }) { actor.cancel }
+    expect { |fire| actor.runner(&fire) }.not_to yield_control
+  end
+
   it 'does not create a timer when Cortex owns scheduling' do
     stub_const('Legion::Extensions::Cortex', Module.new)
     expect(actor).not_to be_enabled
@@ -137,6 +155,53 @@ RSpec.describe Legion::Extensions::Tick::Actor::Tick do
       expect(Legion::Dispatch).not_to receive(:submit)
       expect(host).to receive(:heartbeat).with(no_args).once
       expect(runner.heartbeat).to eq(success: true, status: :ticked)
+    end
+
+    it 'skips an admitted heartbeat when the bound host closes before execution' do
+      expect(host).to receive(:heartbeat).once.and_return(error: :not_started)
+      expect(Legion::Dispatch).not_to receive(:submit)
+      result = actor.runner do
+        Legion::Settings.with_overlay({ client: { shutting_down: true } }) { runner.heartbeat }
+      end
+      expect(result).to eq(success: false, status: 'task.skipped', reason: :shutting_down)
+    end
+
+    it 'does not run standalone phases when the host detaches after timer admission' do
+      expect(Legion::Extensions::Tick::Runners::Orchestrator).not_to receive(:execute_tick)
+      result = actor.runner do
+        binding_helper.operation = nil
+        Legion::Settings.with_overlay({ client: { shutting_down: true } }) { runner.heartbeat }
+      end
+      expect(result).to eq(success: false, status: 'task.skipped', reason: :shutting_down)
+    end
+
+    it 'only skips a stale heartbeat when shutdown is confirmed' do
+      allow(host).to receive(:heartbeat).and_return(error: :stale_heartbeat)
+      expect(runner.heartbeat).to eq(success: false, status: :stale_heartbeat)
+      Legion::Settings.with_overlay({ client: { shutting_down: true } }) do
+        expect(runner.heartbeat).to eq(success: false, status: 'task.skipped', reason: :shutting_down)
+      end
+    end
+
+    it 'keeps genuine host errors and a stopped host outside shutdown visible' do
+      allow(host).to receive(:heartbeat).and_return({ error: :not_started }, { error: :contained })
+      expect(runner.heartbeat).to eq(success: false, status: :not_started)
+      Legion::Settings.with_overlay({ client: { shutting_down: true } }) do
+        expect(runner.heartbeat).to eq(success: false, status: :contained)
+      end
+    end
+
+    it 'preserves an actual dispatch receipt when the host closes after submission' do
+      goals
+      allow(host).to receive(:heartbeat) do |&submit|
+        submit.call(**job)
+        { error: :not_started }
+      end
+      expect(Legion::Dispatch).to receive(:submit).twice.and_return(true, false)
+      Legion::Settings.with_overlay({ client: { shutting_down: true } }) do
+        expect(runner.heartbeat).to eq(success: true, status: :queued)
+        expect(runner.heartbeat).to eq(success: false, status: :rejected)
+      end
     end
 
     it 'reports an overlapping heartbeat without ticking or submitting work' do

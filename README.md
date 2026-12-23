@@ -16,6 +16,13 @@ If another tick is already running, the heartbeat returns
 `{ success: true, status: :skipped, reason: :in_flight }`.
 The overlapping call runs no phases and submits no job.
 
+During shutdown or reload, the timer stops entering Runner when the host sets
+`client.shutting_down` to `true`. A heartbeat already admitted keeps its dispatch
+receipt. If GAIA detaches or returns `:not_started` or `:stale_heartbeat` during
+shutdown before a handoff, Tick reports `task.skipped` with reason
+`:shutting_down`. Outside shutdown those errors remain failures.
+The standalone heartbeat needs no shutdown setting.
+
 For a due step, Tick uses `Legion::Dispatch.submit` to call `Legion::Ingress.run` on the same node.
 Executive's `Goals.advance` receives an operation ID, the tick number, the agent start time and
 a preparation-only flag. Language's `Dream.review` receives only an operation ID and cannot
