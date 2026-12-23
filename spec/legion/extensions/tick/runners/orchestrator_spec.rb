@@ -294,6 +294,56 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator do
       expect(result[:phases_executed]).to eq([:memory_consolidation])
     end
 
+    it 'reports expected dream skips separately while preserving the public result and retry interval' do
+      entries = []
+      allow(client.log).to receive(:info) { |message| entries << message }
+      client.send(:tick_state).record_signal
+      client.set_mode(mode: :dormant_active)
+      handlers = dream_handlers.transform_values { ->(**) { { status: :skipped, meaningful: false } } }
+      handlers[:consolidation_commit] = ->(**) { { status: :deferred, reason: :background_consolidation_actor } }
+      handlers[:knowledge_promotion] = ->(**) { { status: :unavailable, meaningful: false } }
+      handlers[:dream_narration] = ->(**) { { skip: true, reason: :no_dream_content } }
+      result = client.execute_tick(phase_handlers: handlers)
+
+      skipped = handlers.keys - %i[consolidation_commit knowledge_promotion]
+      summary = entries.find { |line| line.include?('dream cycle deferred') }
+      expect(summary).to include("skipped=#{skipped}", 'deferred=[:consolidation_commit]', 'unavailable=[:knowledge_promotion]')
+      expect(summary).not_to include('failed=', 'budget_skipped=')
+      expect(entries).to include(a_string_including('visited=10 unvisited=0'))
+      expect(result).to include(success: true, scheduled_mode: :dormant_active, mode: :dormant, phases_executed: handlers.keys, phases_skipped: [])
+      expect(result.dig(:results, :dream_narration)).to eq(skip: true, reason: :no_dream_content)
+      clock = client.idle_clock
+      expect(clock[:last_dream_completed_at]).to be_nil
+      settings = Legion::Settings[:extensions][:tick]
+      retry_at = Legion::Extensions::Tick::Helpers::Timing.next_dream_at(clock: clock, timing: settings)
+      expect(retry_at).to eq(Time.at(0, clock[:last_dream_deferred_at], :microsecond) + settings[:dream_retry_interval])
+    end
+
+    it 'warns on genuine failures even when an error accompanies a skip and preserves each returned status' do
+      entries = []
+      warnings = []
+      allow(client.log).to receive(:info) { |message| entries << message }
+      allow(client.log).to receive(:warn) { |message| warnings << message }
+      client.set_mode(mode: :dormant_active)
+      handlers = dream_handlers.except(:memory_audit).merge(
+        association_walk:       ->(**) {},
+        identity_entropy_check: ->(**) { { status: :partial } },
+        dream_reflection:       ->(**) { { status: :timeout } },
+        partner_reflection:     ->(**) { { status: :skipped, error: :provider_failed } },
+        dream_narration:        ->(**) { { success: false } }
+      )
+      result = client.execute_tick(phase_handlers: handlers)
+      summary = entries.find { |line| line.include?('dream cycle deferred') }
+      expect(summary).to include('no_handler=[:memory_audit]', 'no_result=[:association_walk]', 'partial=[:identity_entropy_check]',
+                                 'failed=[:dream_reflection, :partner_reflection, :dream_narration]')
+      expect(warnings).to contain_exactly(a_string_including('phase=dream_reflection status=timeout'),
+                                          a_string_including('phase=partner_reflection status=failed'),
+                                          a_string_including('phase=dream_narration status=failed'))
+      expect(result.dig(:results, :partner_reflection)).to eq(status: :skipped, error: :provider_failed)
+      expect(client.tick_status[:last_dream_completed_at]).to be_nil
+      expect(client.tick_status[:last_dream_deferred_at]).not_to be_nil
+    end
+
     it 'backs off to dormant when a dream phase fails' do
       client.set_mode(mode: :dormant_active)
 
@@ -307,6 +357,8 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator do
 
     it 'backs off to dormant when the dream tick budget is exhausted before all phases run' do
       advance_clock_by(seconds: 6.0)
+      entries = []
+      allow(client.log).to receive(:info) { |message| entries << message }
 
       client.set_mode(mode: :dormant_active)
       result = client.execute_tick
@@ -314,6 +366,8 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator do
       expect(result[:mode]).to eq(:dormant)
       expect(result[:phases_executed]).to be_empty
       expect(result[:phases_skipped]).to eq(Legion::Extensions::Tick::Helpers::Constants::DREAM_PHASES)
+      expect(entries).to include(a_string_including("budget_skipped=#{result[:phases_skipped]}"))
+      expect(entries.join).not_to include('failed=')
       expect(client.tick_status[:last_dream_completed_at]).to be_nil
       expect(client.tick_status[:last_dream_deferred_at]).not_to be_nil
     end

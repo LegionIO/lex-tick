@@ -2,6 +2,7 @@
 
 ## [0.1.22] - 2026-12-22
 ### Fixed
+- Distinguish skipped, unavailable, deferred and unvisited dream phases from failures in Tick logs. Preserve the returned phases, journal acknowledgment and retry clock. Warn when a handler returns an error alongside a skip.
 - Report overlapping heartbeats as skipped without crediting another tick or submitting a job.
 - Keep the heartbeat responsive during journal storage. A completed write credits only its own review and preserves newer signals, retries and completions.
 - Revoke a departing host's heartbeat with `unbind!(operation:)`. Queued jobs check the original registration even when another boot reuses its callback. A worker that finishes or raises during submission releases its handoff once.

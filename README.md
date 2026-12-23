@@ -56,6 +56,13 @@ Warnings identify refused handoffs, blocked Ingress,
 failed phases, rejected writes and exhausted budgets. Check `next_phase` and
 `skipped` to distinguish an overrun in the final phase from work left unvisited.
 
+The schedule summary counts `visited` and `unvisited` phases. A visited handler
+can return a skip. A deferred unscoped dream groups incomplete phases by
+outcome, including `skipped`, `deferred`, `unavailable`, `no_handler`,
+`no_result`, `partial` and `budget_skipped`. The `failed` group identifies
+actual failures, errors and timeouts. Empty groups are omitted. A dream
+with no usable material stays on the configured retry interval.
+
 ### Confirming a scoped dream
 
 Tick returns the scheduled mode in `scheduled_mode` and the final mode in `mode`.
