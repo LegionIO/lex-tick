@@ -2,6 +2,7 @@
 
 ## [0.1.22] - 2026-12-22
 ### Fixed
+- Carry the host’s optional `data.tenant_id` into tracked Executive goals so their Tasker continuations and Synapse reviews use the same tenant. Reject invalid names and release queued goals when the scope changes. Keep unscoped and dream payloads unchanged.
 - Stop admitting timer callbacks while the host shuts down. If GAIA detaches during a heartbeat, preserve its dispatch receipt or report `task.skipped`. Keep standalone execution and normal host errors unchanged outside shutdown.
 - Distinguish skipped, unavailable, deferred and unvisited dream phases from failures in Tick logs. Preserve the returned phases, journal acknowledgment and retry clock. Warn when a handler returns an error alongside a skip.
 - Report overlapping heartbeats as skipped without crediting another tick or submitting a job.

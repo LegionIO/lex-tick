@@ -2,6 +2,7 @@
 
 require 'concurrent/atomic/atomic_reference'
 require 'legion/logging'
+require 'legion/settings'
 
 module Legion
   module Extensions
@@ -67,7 +68,7 @@ module Legion
                 return { success: false, status: :invalid }
               end
 
-              target, function, args = work_destination(kind, operation_id, job)
+              target, function, payload = work_destination(kind, operation_id, job)
               unless target
                 log.warn '[tick] action=submit status=unavailable reason=missing_destination'
                 return { success: false, status: :unavailable }
@@ -75,8 +76,9 @@ module Legion
 
               submitted = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
               accepted = Legion::Dispatch.submit do
-                unless registered?(operation: operation, current: current)
-                  log.debug { "[tick] action=pickup kind=#{kind} status=discarded reason=stale_binding" }
+                reason = discard_reason(operation: operation, current: current, kind: kind, payload: payload)
+                if reason
+                  log.debug { "[tick] action=pickup kind=#{kind} status=discarded reason=#{reason}" }
                   next
                 end
 
@@ -86,7 +88,7 @@ module Legion
                   runner_class:  target,
                   function:      function,
                   source:        'lex-tick',
-                  payload:       { args: args },
+                  payload:       payload,
                   generate_task: true,
                   check_subtask: kind == :goal,
                   **(principal ? { principal: principal } : {})
@@ -120,6 +122,12 @@ module Legion
               operation.respond_to?(:call) && operation.equal?(current&.fetch(:operation, nil)) && current.equal?(registration.get)
             end
 
+            def discard_reason(operation:, current:, kind:, payload:)
+              return :stale_binding unless registered?(operation: operation, current: current)
+
+              :tenant_changed if kind == :goal && payload[:tenant_id] != Legion::Settings.dig(:data, :tenant_id)
+            end
+
             # The host may omit either extension. Only these two local
             # destinations and their explicit inputs are eligible.
             def work_destination(kind, operation_id, job)
@@ -128,11 +136,18 @@ module Legion
                 return unless defined?(Legion::Extensions::Agentic::Executive::Runners::Goals)
 
                 args = job.slice(:tick, :started_at, :prepare_only).merge(operation_id: operation_id)
-                [Legion::Extensions::Agentic::Executive::Runners::Goals, 'advance', args]
+                # Optional host metadata belongs to the tracked task. Never
+                # take the scope from the submitted job or the caller.
+                tenant = Legion::Settings.dig(:data, :tenant_id)
+                raise ArgumentError, 'data.tenant_id must be nil or a nonempty tenant name' unless tenant.nil? || (tenant.is_a?(String) && !tenant.strip.empty?)
+
+                payload = { args: args }
+                payload[:tenant_id] = tenant.dup.freeze if tenant
+                [Legion::Extensions::Agentic::Executive::Runners::Goals, 'advance', payload]
               when :dream
                 return unless defined?(Legion::Extensions::Agentic::Language::Runners::Dream)
 
-                [Legion::Extensions::Agentic::Language::Runners::Dream, 'review', { operation_id: operation_id }]
+                [Legion::Extensions::Agentic::Language::Runners::Dream, 'review', { args: { operation_id: operation_id } }]
               end
             end
 

@@ -237,7 +237,7 @@ RSpec.describe Legion::Extensions::Tick::Actor::Tick do
       queue = []
       target = goals
       allow(host).to receive(:heartbeat) do |&idle|
-        idle.call(**job, identity: 'reader', context: { trace: 'private' })
+        idle.call(**job, identity: 'reader', tenant_id: 'untrusted', context: { trace: 'private' })
         { mode: :dormant, identity: 'reader', results: { content: 'not task data' } }
       end
       allow(Legion::Dispatch).to receive(:submit) { |&operation| queue << operation }
@@ -251,6 +251,55 @@ RSpec.describe Legion::Extensions::Tick::Actor::Tick do
         runner_class: target, function: 'advance', source: 'lex-tick', payload: { args: job },
         generate_task: true, check_subtask: true
       ).once
+    end
+
+    it 'takes the tenant only from the host data settings and keeps it outside Executive arguments' do
+      target = goals
+      queue = []
+      allow(host).to receive(:heartbeat) do |&idle|
+        idle.call(**job, tenant_id: 'forged')
+        {}
+      end
+      allow(Legion::Dispatch).to receive(:submit) { |&operation| queue << operation }
+      expect(Legion::Ingress).to receive(:run).with(
+        runner_class: target, function: 'advance', source: 'lex-tick', payload: { args: job, tenant_id: 'local' },
+        generate_task: true, check_subtask: true
+      ).once
+
+      Legion::Settings.with_overlay(data: { tenant_id: 'local' }) do
+        expect(runner.heartbeat(tenant_id: 'caller')).to eq(success: true, status: :queued)
+        queue.fetch(0).call
+      end
+    end
+
+    it 'releases queued goal work when the host changes tenant before pickup' do
+      goals
+      queue = []
+      releases = []
+      allow(Legion::Dispatch).to receive(:submit) { |&operation| queue << operation }
+      expect(Legion::Ingress).not_to receive(:run)
+      [nil, 'local'].each do |scope|
+        Legion::Settings.with_overlay(data: { tenant_id: scope }) do
+          binding_helper.submit_work(operation: binding_helper.operation, release: -> { releases << scope }, **job)
+        end
+      end
+      Legion::Settings.with_overlay(data: { tenant_id: 'other' }) { queue.each(&:call) }
+      expect(releases).to eq([nil, 'local'])
+    end
+
+    it 'rejects malformed host scope before admission and releases each operation once' do
+      goals
+      releases = []
+      invalid = ['', ' ', false, 9, %w[first second]]
+      expect(Legion::Dispatch).not_to receive(:submit)
+      invalid.each do |value|
+        Legion::Settings.with_overlay(data: { tenant_id: value }) do
+          expect do
+            binding_helper.submit_work(operation: binding_helper.operation, release: -> { releases << value }, **job)
+          end.to raise_error(ArgumentError, /data\.tenant_id/)
+        end
+      end
+      expect(releases).to eq(invalid)
     end
 
     it 'preserves preparation-only requests and lets the original worker exception propagate' do
@@ -369,8 +418,10 @@ RSpec.describe Legion::Extensions::Tick::Actor::Tick do
         runner_class: target, function: 'review', source: 'lex-tick', payload: { args: { operation_id: job[:operation_id] } },
         generate_task: true, check_subtask: false
       ).once.and_return(status: 'task.blocked', success: false)
-      expect(runner.heartbeat).to eq(success: true, status: :queued)
-      queue.fetch(0).call
+      Legion::Settings.with_overlay(data: { tenant_id: 'local' }) do
+        expect(runner.heartbeat).to eq(success: true, status: :queued)
+        queue.fetch(0).call
+      end
       expect(releases).to eq([:released])
     end
 

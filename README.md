@@ -30,6 +30,13 @@ chain a subtask. The heartbeat returns `queued` after Dispatch accepts a submiss
 Runner owns task creation and reports the result. A replaced host invalidates queued work.
 Ticks with no due work create no task. The trigger has no HTTP route, subscription or model tool.
 
+For goal work, Tick sends the installation’s optional `data.tenant_id` as
+top-level task metadata. Executive receives the same arguments in both cases.
+An unconfigured installation omits the tenant. A configured tenant must be a
+nonempty string. Caller-supplied tenant fields cannot select another scope.
+If the host changes tenant before pickup, Tick releases the pending operation
+without dispatching it under the new tenant. Dream submissions are unchanged.
+
 Hosts install a fresh callable per boot using `Legion::Extensions::Tick::Helpers::Heartbeat.operation=`.
 On shutdown, call `Legion::Extensions::Tick::Helpers::Heartbeat.unbind!(operation: callback)`
 with that boot's callable. A delayed shutdown leaves a replacement host attached.
