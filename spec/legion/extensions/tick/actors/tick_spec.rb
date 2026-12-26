@@ -4,7 +4,6 @@ require 'spec_helper'
 require 'open3'
 require 'legion/extensions/tick/actors/tick'
 require 'legion/extensions/tick/runners/tick'
-
 RSpec.describe Legion::Extensions::Tick::Actor::Tick do
   include_context 'a hosted Tick timer'
 
@@ -83,11 +82,11 @@ RSpec.describe Legion::Extensions::Tick::Actor::Tick do
       host.define_singleton_method(:bind_goal_operations) {}
       abort 'unbound modern agent' if endpoint.operation
       host.singleton_class.remove_method(:bind_goal_operations)
-      endpoint.operation = -> { :registered }
+      endpoint.bind!(operation: -> { :registered })
       abort 'registration ignored' unless endpoint.operation.call == :registered
-      endpoint.operation = nil
+      endpoint.bind!(operation: nil)
       abort 'legacy fallback after revoke' if endpoint.operation
-      endpoint.operation = -> { :reloaded }
+      endpoint.bind!(operation: -> { :reloaded })
       abort 'reload ignored' unless endpoint.operation.call == :reloaded
     RUBY
     output, status = Open3.capture2e(RbConfig.ruby, '-Ilib', '-e', script)
@@ -138,10 +137,10 @@ RSpec.describe Legion::Extensions::Tick::Actor::Tick do
 
     around do |example|
       previous = binding_helper.operation
-      binding_helper.operation = ->(&submit) { host.heartbeat(&submit) }
+      binding_helper.bind!(operation: ->(&submit) { host.heartbeat(&submit) })
       example.run
     ensure
-      binding_helper.operation = previous
+      binding_helper.bind!(operation: previous)
     end
 
     before do
@@ -169,7 +168,7 @@ RSpec.describe Legion::Extensions::Tick::Actor::Tick do
     it 'does not run standalone phases when the host detaches after timer admission' do
       expect(Legion::Extensions::Tick::Runners::Orchestrator).not_to receive(:execute_tick)
       result = actor.runner do
-        binding_helper.operation = nil
+        binding_helper.bind!(operation: nil)
         Legion::Settings.with_overlay({ client: { shutting_down: true } }) { runner.heartbeat }
       end
       expect(result).to eq(success: false, status: 'task.skipped', reason: :shutting_down)
@@ -204,12 +203,14 @@ RSpec.describe Legion::Extensions::Tick::Actor::Tick do
       end
     end
 
-    it 'reports an overlapping heartbeat without ticking or submitting work' do
+    it 'reports an overlapping heartbeat with the canonical transport skip status' do
       allow(host).to receive(:heartbeat).and_return(status: :skipped, reason: :in_flight, results: { private: true })
       expect(Legion::Extensions::Tick::Runners::Orchestrator).not_to receive(:execute_tick)
       expect(Legion::Dispatch).not_to receive(:submit)
       expect(Legion::Ingress).not_to receive(:run)
-      expect(runner.heartbeat).to eq(success: true, status: :skipped, reason: :in_flight)
+      result = runner.heartbeat
+      expect(result).to eq(success: true, status: 'task.skipped', reason: :in_flight)
+      expect(result[:status]).to eq('task.skipped')
     end
 
     it 'preserves failed outcomes without copying host reasons' do
@@ -249,7 +250,7 @@ RSpec.describe Legion::Extensions::Tick::Actor::Tick do
       queue.first.call
       expect(Legion::Ingress).to have_received(:run).with(
         runner_class: target, function: 'advance', source: 'lex-tick', payload: { args: job },
-        generate_task: true, check_subtask: true
+        generate_task: true, check_subtask: true, principal: nil
       ).once
     end
 
@@ -263,7 +264,7 @@ RSpec.describe Legion::Extensions::Tick::Actor::Tick do
       allow(Legion::Dispatch).to receive(:submit) { |&operation| queue << operation }
       expect(Legion::Ingress).to receive(:run).with(
         runner_class: target, function: 'advance', source: 'lex-tick', payload: { args: job, tenant_id: 'local' },
-        generate_task: true, check_subtask: true
+        generate_task: true, check_subtask: true, principal: nil
       ).once
 
       Legion::Settings.with_overlay(data: { tenant_id: 'local' }) do
@@ -346,7 +347,7 @@ RSpec.describe Legion::Extensions::Tick::Actor::Tick do
       allow(Legion::Dispatch).to receive(:submit) { |&operation| queue << operation }
       expect(Legion::Ingress).not_to receive(:run)
       expect(runner.heartbeat).to eq(success: true, status: :queued)
-      binding_helper.operation = -> { raise 'other boot' }
+      binding_helper.bind!(operation: -> { raise 'other boot' })
       queue.first.call
       expect(releases).to eq([:released])
     end
@@ -366,10 +367,16 @@ RSpec.describe Legion::Extensions::Tick::Actor::Tick do
       expect(queue.first.call).to equal(result)
     end
 
+    it 'requires operation_id at the submission boundary' do
+      expect do
+        binding_helper.submit_work(operation: binding_helper.operation, release: nil, kind: :dream)
+      end.to raise_error(ArgumentError, /operation_id/)
+    end
+
     it 'revokes only the callback belonging to the departing host' do
       original = binding_helper.operation
       replacement = -> { {} }
-      binding_helper.operation = replacement
+      binding_helper.bind!(operation: replacement)
       expect(binding_helper.unbind!(operation: original)).to be(false)
       expect(binding_helper.operation).to equal(replacement)
       expect(binding_helper.unbind!(operation: replacement)).to be(true)
@@ -388,7 +395,7 @@ RSpec.describe Legion::Extensions::Tick::Actor::Tick do
       receipt = binding_helper.submit_work(operation: operation, release: -> { released << true }, **job)
       expect(receipt).to include(status: :queued)
       expect(binding_helper.unbind!(operation: operation)).to be(true)
-      binding_helper.operation = operation
+      binding_helper.bind!(operation: operation)
       tasks.fetch(0).call
       expect(released).to eq([true])
     end
@@ -416,7 +423,7 @@ RSpec.describe Legion::Extensions::Tick::Actor::Tick do
       allow(Legion::Dispatch).to receive(:submit) { |&operation| queue << operation }
       expect(Legion::Ingress).to receive(:run).with(
         runner_class: target, function: 'review', source: 'lex-tick', payload: { args: { operation_id: job[:operation_id] } },
-        generate_task: true, check_subtask: false
+        generate_task: true, check_subtask: false, principal: nil
       ).once.and_return(status: 'task.blocked', success: false)
       Legion::Settings.with_overlay(data: { tenant_id: 'local' }) do
         expect(runner.heartbeat).to eq(success: true, status: :queued)
@@ -444,7 +451,7 @@ RSpec.describe Legion::Extensions::Tick::Actor::Tick do
         generate_task: true, check_subtask: false, principal: principal
       ).once
       expect(binding_helper.submit_work(**request)).to include(success: true, status: :queued)
-      binding_helper.operation = -> { raise 'replacement' }
+      binding_helper.bind!(operation: -> { raise 'replacement' })
       expect(binding_helper.ready_for_dream?(operation: operator)).to be(false)
       expect(binding_helper.submit_work(**request)).to include(success: false, status: :unavailable)
       queue.shift.call
@@ -460,7 +467,7 @@ RSpec.describe Legion::Extensions::Tick::Actor::Tick do
       allow(Legion::Dispatch).to receive(:submit).and_raise(IOError, 'queue unavailable')
       expect(Legion::Ingress).not_to receive(:run)
       expect { binding_helper.submit_work(operation: operator, **request) }.to raise_error(IOError, 'queue unavailable')
-      binding_helper.operation = nil
+      binding_helper.bind!(operation: nil)
       expect(binding_helper.ready_for_dream?(operation: nil)).to be(false)
       expect(binding_helper.submit_work(operation: nil, **request)).to include(success: false, status: :unavailable)
       expect(Legion::Dispatch).to have_received(:submit).once
@@ -484,7 +491,7 @@ RSpec.describe Legion::Extensions::Tick::Actor::Tick do
     end
 
     it 'uses the standalone orchestrator on a router' do
-      binding_helper.operation = nil
+      binding_helper.bind!(operation: nil)
       expect(host).not_to receive(:heartbeat)
       expect(runner.heartbeat).to include(status: :standalone)
     end

@@ -13,7 +13,7 @@ registration. Revoking a binding disables that fallback. An unbound current host
 the standalone orchestrator. Cortex disables the timer when it owns scheduling.
 
 If another tick is already running, the heartbeat returns
-`{ success: true, status: :skipped, reason: :in_flight }`.
+`{ success: true, status: 'task.skipped', reason: :in_flight }`.
 The overlapping call runs no phases and submits no job.
 
 During shutdown or reload, the timer stops entering Runner when the host sets
@@ -30,18 +30,19 @@ chain a subtask. The heartbeat returns `queued` after Dispatch accepts a submiss
 Runner owns task creation and reports the result. A replaced host invalidates queued work.
 Ticks with no due work create no task. The trigger has no HTTP route, subscription or model tool.
 
-For goal work, Tick sends the installation’s optional `data.tenant_id` as
-top-level task metadata. Executive receives the same arguments in both cases.
-An unconfigured installation omits the tenant. A configured tenant must be a
-nonempty string. Caller-supplied tenant fields cannot select another scope.
-If the host changes tenant before pickup, Tick releases the pending operation
-without dispatching it under the new tenant. Dream submissions are unchanged.
+For goal work, Tick sends the installation’s optional `data.tenant_id` as top-level task metadata alongside
+the Executive arguments. The reference engine forwards the key into Runner options but does not persist it
+to `tasks.tenant_id`; coordinated core #265 adds that engine-side insert, so Tasker continuations and
+tenant-scoped Synapse reviews of these goals depend on that follow-up. An unconfigured installation omits
+the tenant. A configured tenant must be a nonempty string. Caller-supplied tenant fields cannot select another
+scope. If the host changes tenant before pickup, Tick releases the pending operation without dispatching it
+under the new tenant. Dream submissions are unchanged.
 
-Hosts install a fresh callable per boot using `Legion::Extensions::Tick::Helpers::Heartbeat.operation=`.
+Hosts install a fresh callable per boot with
+`Legion::Extensions::Tick::Helpers::Heartbeat.bind!(operation: callback)`.
 On shutdown, call `Legion::Extensions::Tick::Helpers::Heartbeat.unbind!(operation: callback)`
 with that boot's callable. A delayed shutdown leaves a replacement host attached.
 Pending jobs verify the original registration again before entering Ingress.
-
 An authenticated owner can ask GAIA to review the selected project through
 `POST /api/gaia/dream`. GAIA checks the same idle clock, live grants and pending
 work as the timer. A due request uses Tick's existing local Language handoff.
@@ -83,15 +84,14 @@ Tick returns the scheduled mode in `scheduled_mode` and the final mode in `mode`
 A scoped dream returns to dormant and starts deferred backoff immediately.
 When the host defers narration to Language, `host.awaiting_dream?(tick_number:)`
 lets it recheck the pending review before appending the journal.
-After the host rechecks the owner, scope and current evidence and stores the
-journal entry, call `host.acknowledge_dream(tick_number: result.fetch(:tick_number))`
+After the host rechecks the owner, scope and current evidence and stores the journal entry, call
+`host.acknowledge_dream!(tick_number: result.fetch(:tick_number))`
 on the same dedicated host. A successful acknowledgment credits that review once.
-For durable storage, supply a block to `acknowledge_dream`. It receives the frozen
+For durable storage, supply a block to `acknowledge_dream!`. It receives the frozen
 clock that would follow a successful write. Return `true` only after the review,
 clock and any authorized work have committed together. A rejection or exception
 keeps deferred backoff. The block may inspect the host but must leave tick and
 mode changes to the scheduler.
-
 Use one scheduler per client. The scheduler can accept a new signal while journal
 storage runs. Each receipt admits one writer. A late success credits its own
 review and preserves newer activity, deferrals and completions. The storage

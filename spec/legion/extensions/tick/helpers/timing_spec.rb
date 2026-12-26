@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'legion/extensions/tick/helpers/timing'
+require 'legion/extensions/tick/helpers/state'
 
 RSpec.describe Legion::Extensions::Tick::Helpers::Timing do
   let(:configured) { Legion::Extensions::Tick.default_settings }
@@ -71,10 +72,34 @@ RSpec.describe Legion::Extensions::Tick::Helpers::Timing do
       expect(described_class.next_dream_at(clock: nil, timing: configured)).to be_nil
       expect(earliest(last_signal_at: micros + 1)).to be_nil
       expect(earliest(mode: 'dormant_active')).to be_nil
-      configured[:enabled] = false
-      expect(earliest).to be_nil
+      [false, nil, 'false', 0].each do |value|
+        configured[:enabled] = value
+        expect(earliest).to be_nil
+      end
       configured.merge!(enabled: true, dream_backoff_interval: 0)
       expect { earliest }.to raise_error(ArgumentError, /dream_backoff_interval/)
+    end
+  end
+  describe '.dream_due?' do
+    let(:timing) { { dream_idle_threshold: 1800, dream_backoff_interval: 1800, dream_retry_interval: 300 } }
+    let(:now) { Time.utc(2026, 2, 1, 10, 25, 1) }
+
+    before { allow(Time).to receive(:now).and_return(now) }
+
+    def dream_due(state:, idle: 601)
+      described_class.send(:dream_due?, state: state, timing: timing, idle: idle)
+    end
+
+    it 'keeps both backoffs attached to one receipt snapshot across a concurrent commit' do
+      before_commit = double(mode: :dormant, last_signal_at: now - 601)
+      allow(before_commit).to receive(:last_dream_receipts).and_return([nil, now - 1])
+      after_commit = double(mode: :dormant, last_signal_at: now - 601)
+      allow(after_commit).to receive(:last_dream_receipts).and_return([now, nil])
+
+      expect(dream_due(state: before_commit)).to be(false)
+      expect(dream_due(state: after_commit)).to be(false)
+      expect(before_commit).to have_received(:last_dream_receipts).once
+      expect(after_commit).to have_received(:last_dream_receipts).once
     end
   end
 

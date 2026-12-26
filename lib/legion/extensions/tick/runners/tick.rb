@@ -16,7 +16,7 @@ module Legion
                      remote_invocable: false,
                      mcp_exposed:      false,
                      inputs:           {},
-                     outputs:          { success: { type: :boolean }, status: { type: :symbol }, reason: { type: :symbol } }
+                     outputs:          { success: { type: :boolean }, status: { type: %i[symbol string] }, reason: { type: :symbol } }
 
           def heartbeat(**)
             operation = Legion::Extensions::Tick::Helpers::Heartbeat.operation
@@ -64,7 +64,7 @@ module Legion
             end
             if !submission && result[:status] == :skipped && result[:reason] == :in_flight
               log.debug { '[tick] action=heartbeat status=skipped reason=in_flight' }
-              return { success: true, status: :skipped, reason: :in_flight }
+              return { success: true, status: 'task.skipped', reason: :in_flight }
             end
 
             submission || { success: true, status: :ticked }

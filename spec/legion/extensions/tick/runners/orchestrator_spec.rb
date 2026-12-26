@@ -788,7 +788,7 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator do
         state = client.send(:tick_state)
         state.record_dream_completed
         allow(state).to receive(:seconds_since_signal).and_return(1801.0)
-        allow(state).to receive(:seconds_since_dream_completed).and_return(1801.0)
+        allow(state).to receive(:last_dream_receipts).and_return([Time.now.utc - 1801, nil])
 
         result = client.evaluate_mode_transition
 

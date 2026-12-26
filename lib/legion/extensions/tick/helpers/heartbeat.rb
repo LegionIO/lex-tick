@@ -25,10 +25,10 @@ module Legion
               current ? current[:operation] : legacy
             end
 
-            def operation=(callback)
+            def bind!(operation:, **)
               # A new registration invalidates queued work even if a host
               # reinstalls the same callable on a subsequent boot.
-              registration.set({ operation: callback }.freeze)
+              registration.set({ operation: operation }.freeze)
             end
 
             def unbind!(operation:, **)
@@ -50,7 +50,7 @@ module Legion
 
             # Keep the job on the agent's node. Dispatch owns the worker pool and
             # Ingress owns task execution, completion, and relationship handling.
-            def submit_work(operation:, release:, operation_id: nil, kind: :goal, principal: nil, **job)
+            def submit_work(operation:, release:, operation_id:, kind: :goal, principal: nil, **job)
               handoff = Concurrent::AtomicReference.new(release)
               current = registration.get
               unless registered?(operation: operation, current: current)
@@ -91,7 +91,7 @@ module Legion
                   payload:       payload,
                   generate_task: true,
                   check_subtask: kind == :goal,
-                  **(principal ? { principal: principal } : {})
+                  principal:     principal
                 )
                 log.warn "[tick] action=ingress kind=#{kind} status=blocked" if result.is_a?(Hash) && result[:status] == 'task.blocked'
                 result

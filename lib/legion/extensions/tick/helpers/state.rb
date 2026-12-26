@@ -83,6 +83,11 @@ module Legion
           def last_dream_completed_at(**) = @dream_clock.times.first
           def last_dream_deferred_at(**) = @dream_clock.times.last
 
+          # One consistent receipt pair. A caller that needs both backoffs
+          # must read this once so a concurrent journal commit cannot land
+          # between separate reads.
+          def last_dream_receipts(**) = @dream_clock.times
+
           def awaiting_dream?(tick_number:, **)
             @mode == :dormant && @tick_count == tick_number && @dream_clock.awaiting?(tick: tick_number)
           end
@@ -94,14 +99,13 @@ module Legion
           end
 
           def idle_clock(**)
-            timing = Legion::Extensions::Tick::Helpers::Timing
-            return unless @last_signal_at && timing::IDLE_MODES.value?(@mode)
+            return unless @last_signal_at && Legion::Extensions::Tick::Helpers::Timing::IDLE_MODES.value?(@mode)
 
             times = [@last_signal_at, @last_high_salience_at, *@dream_clock.times]
             clock = { mode: @mode.name }
-            timing::IDLE_TIMES.each_with_index do |key, index|
+            Legion::Extensions::Tick::Helpers::Timing::IDLE_TIMES.each_with_index do |key, index|
               time = times[index]
-              clock[key] = time && timing.microseconds(time: time)
+              clock[key] = time && Legion::Extensions::Tick::Helpers::Timing.microseconds(time: time)
             end
             clock
           end

@@ -1,8 +1,18 @@
 # Changelog
 
+## [0.1.23] - 2026-12-26
+### Changed
+- Replace the positional heartbeat registration setter with `bind!(operation:)`, require `operation_id:` at submission, and mark the public journal operation as `acknowledge_dream!`.
+
+### Fixed
+- Evaluate dream retry and completion backoffs from one receipt snapshot so a concurrent journal commit cannot make a dream due before either window elapses.
+- Report overlapping heartbeats with canonical `task.skipped` status through Runner and accept both symbol and wire-string status forms in the heartbeat definition.
+- Project a dream deadline only when `extensions.tick.enabled` is exactly `true`; pass the principal directly to Ingress.
+
+
 ## [0.1.22] - 2026-12-22
 ### Fixed
-- Carry the host’s optional `data.tenant_id` into tracked Executive goals so their Tasker continuations and Synapse reviews use the same tenant. Reject invalid names and release queued goals when the scope changes. Keep unscoped and dream payloads unchanged.
+- Carry the host’s optional `data.tenant_id` as top-level metadata on tracked Executive goal submissions. The reference engine forwards the key into Runner options but does not persist it to `tasks.tenant_id`; Tasker continuation and tenant-scoped Synapse review depend on the engine-side insert (coordinated core #265). Reject invalid names and release queued goals when the scope changes. Keep unscoped and dream payloads unchanged.
 - Stop admitting timer callbacks while the host shuts down. If GAIA detaches during a heartbeat, preserve its dispatch receipt or report `task.skipped`. Keep standalone execution and normal host errors unchanged outside shutdown.
 - Distinguish skipped, unavailable, deferred and unvisited dream phases from failures in Tick logs. Preserve the returned phases, journal acknowledgment and retry clock. Warn when a handler returns an error alongside a skip.
 - Report overlapping heartbeats as skipped without crediting another tick or submitting a job.

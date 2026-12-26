@@ -25,19 +25,19 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator, 'idle clock reco
   end
 
   it 'keeps recovery off the shared runner, job and route surfaces' do
-    helpers = %i[idle_clock restore_idle_clock awaiting_dream? acknowledge_dream]
+    helpers = %i[idle_clock restore_idle_clock awaiting_dream? acknowledge_dream!]
     expect(described_class.instance_methods(false) & helpers).to be_empty
     expect(described_class.methods(false) & helpers).to be_empty
     expect(described_class.idle_clock).to be_nil
     expect(described_class.restore_idle_clock(clock: clock)).to include(success: false)
     expect(described_class.awaiting_dream?(tick_number: 1)).to be(false)
-    expect(described_class.acknowledge_dream(tick_number: 1)).to eq(success: false, reason: :stale_dream)
+    expect(described_class.acknowledge_dream!(tick_number: 1)).to eq(success: false, reason: :stale_dream)
     expect(client.idle_clock).to be_nil
     client.execute_tick
     expect(client.idle_clock).to be_nil
   end
 
-  describe '#acknowledge_dream' do
+  describe '#acknowledge_dream!' do
     let(:context) { { identity: 'reader', context_key: 'project', dream: { identity: 'reader', scope: 'opaque' } } }
     let(:narration) { { status: :completed, success: true, meaningful: true } }
     let(:handlers) do
@@ -68,7 +68,7 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator, 'idle clock reco
       expect(host.idle_clock).to include(last_dream_completed_at: nil, last_dream_deferred_at: micros)
       expect(client.restore_idle_clock(clock: host.idle_clock)).to eq(success: true)
       expect(client.awaiting_dream?(tick_number: number)).to be(false)
-      expect(host.acknowledge_dream(tick_number: number)).to include(success: true)
+      expect(host.acknowledge_dream!(tick_number: number)).to include(success: true)
       expect(host.awaiting_dream?(tick_number: number)).to be(false)
     end
 
@@ -94,11 +94,11 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator, 'idle clock reco
       expect(result).not_to have_key(:dream)
       expect(host.idle_clock).to eq(clock.merge(mode: 'dormant', last_dream_deferred_at: micros))
       number = result.fetch(:tick_number)
-      expect(client.acknowledge_dream(tick_number: number)).to eq(success: false, reason: :stale_dream)
-      expect(host.acknowledge_dream(tick_number: number - 1)).to eq(success: false, reason: :stale_dream)
-      expect(host.acknowledge_dream(tick_number: number.to_f)).to eq(success: false, reason: :stale_dream)
-      expect(host.acknowledge_dream(tick_number: number)).to eq(success: true, status: :completed)
-      expect(host.acknowledge_dream(tick_number: number)).to eq(success: false, reason: :stale_dream)
+      expect(client.acknowledge_dream!(tick_number: number)).to eq(success: false, reason: :stale_dream)
+      expect(host.acknowledge_dream!(tick_number: number - 1)).to eq(success: false, reason: :stale_dream)
+      expect(host.acknowledge_dream!(tick_number: number.to_f)).to eq(success: false, reason: :stale_dream)
+      expect(host.acknowledge_dream!(tick_number: number)).to eq(success: true, status: :completed)
+      expect(host.acknowledge_dream!(tick_number: number)).to eq(success: false, reason: :stale_dream)
       expect(result.dig(:results, :consolidation_commit, :status)).to eq(:deferred)
       expect(host.idle_clock).to eq(clock.merge(mode: 'dormant', last_dream_completed_at: micros))
       expect(client.restore_idle_clock(clock: host.idle_clock)).to eq(success: true)
@@ -110,18 +110,18 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator, 'idle clock reco
       stale = scoped_tick
       allow(Time).to receive(:now).and_return(start + 10)
       accepted = scoped_tick
-      expect(host.acknowledge_dream(tick_number: stale.fetch(:tick_number))).to include(success: false)
-      expect(host.acknowledge_dream(tick_number: accepted.fetch(:tick_number))).to include(success: true)
+      expect(host.acknowledge_dream!(tick_number: stale.fetch(:tick_number))).to include(success: false)
+      expect(host.acknowledge_dream!(tick_number: accepted.fetch(:tick_number))).to include(success: true)
       expect(host.idle_clock).to include(last_dream_deferred_at: micros, last_dream_completed_at: micros + 10_000_000)
     end
 
     it 'credits only one of two competing acknowledgments without carrying the receipt into a new mode' do
       number = scoped_tick.fetch(:tick_number)
-      calls = Array.new(2) { Thread.new { host.acknowledge_dream(tick_number: number).fetch(:success) } }
+      calls = Array.new(2) { Thread.new { host.acknowledge_dream!(tick_number: number).fetch(:success) } }
       expect(calls.map(&:value)).to contain_exactly(true, false)
       pending = scoped_tick.fetch(:tick_number)
       host.evaluate_mode_transition(emergency: :firmware_violation)
-      expect(host.acknowledge_dream(tick_number: pending)).to include(success: false)
+      expect(host.acknowledge_dream!(tick_number: pending)).to include(success: false)
     end
 
     it 'publishes the clock passed to storage only after the exact receipt commits' do
@@ -131,18 +131,18 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator, 'idle clock reco
       tick = scoped_tick.fetch(:tick_number)
       before = host.idle_clock
       saved = nil
-      result = host.acknowledge_dream(tick_number: tick) do |clock|
+      result = host.acknowledge_dream!(tick_number: tick) do |clock|
         expect(clock).to be_frozen
         expect(clock).to include(last_dream_deferred_at: micros, last_dream_completed_at: micros + 5_000_000)
         expect(host.idle_clock).to eq(before)
-        expect(host.acknowledge_dream(tick_number: tick) { raise 'duplicate' }).to include(success: false)
+        expect(host.acknowledge_dream!(tick_number: tick) { raise 'duplicate' }).to include(success: false)
         saved = clock
         allow(Time).to receive(:now).and_return(start + 15)
         true
       end
       expect(result).to eq(success: true, status: :completed)
       expect(host.idle_clock).to eq(saved)
-      expect(host.acknowledge_dream(tick_number: tick) { raise 'replay' }).to include(success: false)
+      expect(host.acknowledge_dream!(tick_number: tick) { raise 'replay' }).to include(success: false)
     end
 
     it 'leaves deferred timing unchanged on missing, rejected and interrupted writes' do
@@ -152,21 +152,21 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator, 'idle clock reco
       expect(host.log).to receive(:info).with(a_string_including('action=acknowledge', 'status=completed')).once.ordered
       pending = host.idle_clock
       [nil, false, { recorded: false }].each do |decision|
-        expect(host.acknowledge_dream(tick_number: tick) { decision }).to eq(success: false, reason: :journal_rejected)
+        expect(host.acknowledge_dream!(tick_number: tick) { decision }).to eq(success: false, reason: :journal_rejected)
         expect(host.idle_clock).to eq(pending)
       end
       failure = IOError.new('interrupted storage')
-      expect { host.acknowledge_dream(tick_number: tick) { raise failure } }.to(raise_error { |error| expect(error).to equal(failure) })
+      expect { host.acknowledge_dream!(tick_number: tick) { raise failure } }.to(raise_error { |error| expect(error).to equal(failure) })
       expect(host.idle_clock).to eq(pending)
-      expect(host.acknowledge_dream(tick_number: tick) { true }).to include(success: true)
+      expect(host.acknowledge_dream!(tick_number: tick) { true }).to include(success: true)
     end
 
     it 'rejects a durable write before the first signal without consuming an otherwise valid receipt' do
       tick = scoped_tick.fetch(:tick_number)
-      result = host.acknowledge_dream(tick_number: tick) { raise 'no clock to save' }
+      result = host.acknowledge_dream!(tick_number: tick) { raise 'no clock to save' }
       expect(result).to eq(success: false, reason: :journal_rejected)
       expect(host.awaiting_dream?(tick_number: tick)).to be(true)
-      expect(host.acknowledge_dream(tick_number: tick)).to eq(success: true, status: :completed)
+      expect(host.acknowledge_dream!(tick_number: tick)).to eq(success: true, status: :completed)
     end
 
     it 'accepts fresh signals on the same host during storage and preserves the original journal success' do
@@ -174,11 +174,11 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator, 'idle clock reco
       tick = scoped_tick.fetch(:tick_number)
       competing = nil
       signal = Queue.new
-      result = host.acknowledge_dream(tick_number: tick) do |clock|
+      result = host.acknowledge_dream!(tick_number: tick) do |clock|
         expect(host.awaiting_dream?(tick_number: tick)).to be(true)
         allow(Time).to receive(:now).and_return(start + 10)
         competing = Thread.new do
-          signal << host.acknowledge_dream(tick_number: tick) { raise 'duplicate write' }
+          signal << host.acknowledge_dream!(tick_number: tick) { raise 'duplicate write' }
           signal << host.execute_tick(signals: [{ source_type: :human_direct }])
         end
         expect(signal.pop(timeout: 2)).to include(success: false)
@@ -200,7 +200,7 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator, 'idle clock reco
       tick = scoped_tick.fetch(:tick_number)
       updated = Queue.new
       worker = nil
-      result = host.acknowledge_dream(tick_number: tick) do
+      result = host.acknowledge_dream!(tick_number: tick) do
         allow(Time).to receive(:now).and_return(start + 10)
         worker = Thread.new { updated << scoped_tick.fetch(:tick_number) }
         expect(updated.pop(timeout: 2)).to eq(tick + 1)
@@ -209,9 +209,9 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator, 'idle clock reco
       worker.value
       expect(result).to include(success: true)
       expect(host.idle_clock).to include(last_dream_completed_at: micros, last_dream_deferred_at: micros + 10_000_000)
-      expect(host.acknowledge_dream(tick_number: tick)).to include(success: false)
+      expect(host.acknowledge_dream!(tick_number: tick)).to include(success: false)
       expect(host.awaiting_dream?(tick_number: tick + 1)).to be(true)
-      expect(host.acknowledge_dream(tick_number: tick + 1) do |projected|
+      expect(host.acknowledge_dream!(tick_number: tick + 1) do |projected|
         expect(projected).to include(last_dream_deferred_at: nil, last_dream_completed_at: micros + 10_000_000)
         true
       end).to include(success: true)
@@ -223,11 +223,11 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator, 'idle clock reco
       tick = scoped_tick.fetch(:tick_number)
       finished = Queue.new
       worker = nil
-      result = host.acknowledge_dream(tick_number: tick) do
+      result = host.acknowledge_dream!(tick_number: tick) do
         allow(Time).to receive(:now).and_return(start + 15)
         worker = Thread.new do
           newer = scoped_tick.fetch(:tick_number)
-          finished << host.acknowledge_dream(tick_number: newer) { true }
+          finished << host.acknowledge_dream!(tick_number: newer) { true }
         end
         expect(finished.pop(timeout: 2)).to include(success: true)
         true
@@ -241,7 +241,7 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator, 'idle clock reco
       host.execute_tick(signals: [{ source_type: :human_direct }])
       tick = scoped_tick.fetch(:tick_number)
       expect do
-        host.acknowledge_dream(tick_number: tick) { host.set_mode(mode: :full_active) }
+        host.acknowledge_dream!(tick_number: tick) { host.set_mode(mode: :full_active) }
       end.to raise_error(ThreadError, /journal commit/)
       expect(host.idle_clock).to include(last_dream_completed_at: nil, last_dream_deferred_at: micros)
       expect(host.execute_tick).to include(tick_number: tick + 1)
@@ -253,7 +253,7 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator, 'idle clock reco
       expect(client.restore_idle_clock(clock: host.idle_clock)).to eq(success: true)
       host.execute_tick
       [host, client].each do |receiver|
-        expect(receiver.acknowledge_dream(tick_number: result.fetch(:tick_number))).to include(success: false)
+        expect(receiver.acknowledge_dream!(tick_number: result.fetch(:tick_number))).to include(success: false)
         expect(receiver.idle_clock).to include(last_dream_completed_at: nil, last_dream_deferred_at: micros)
       end
     end
@@ -271,7 +271,7 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator, 'idle clock reco
       ]
       cases.each do |options|
         number = scoped_tick(**options).fetch(:tick_number)
-        expect(host.acknowledge_dream(tick_number: number)).to eq(success: false, reason: :stale_dream)
+        expect(host.acknowledge_dream!(tick_number: number)).to eq(success: false, reason: :stale_dream)
         expect(host.tick_status).to include(last_dream_completed_at: nil, last_dream_deferred_at: start)
       end
     end

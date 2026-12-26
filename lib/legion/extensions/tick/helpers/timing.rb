@@ -39,7 +39,7 @@ module Legion
             tick_state.awaiting_dream?(tick_number: tick_number)
           end
 
-          def acknowledge_dream(tick_number:, **)
+          def acknowledge_dream!(tick_number:, **)
             if is_a?(Module) || @mode_forced
               log.debug { '[tick] action=acknowledge status=refused reason=stale_dream' }
               return { success: false, reason: :stale_dream }
@@ -126,7 +126,7 @@ module Legion
             return unless valid_idle_clock?(clock: clock, now: now)
 
             validate!(settings: timing)
-            return if timing[:enabled] == false
+            return unless timing[:enabled] == true
 
             mode = IDLE_MODES.fetch(clock[:mode])
             signal, high, completed, deferred = idle_times(clock: clock)
@@ -182,11 +182,16 @@ module Legion
 
           def self.dream_due?(state:, timing:, idle:, **)
             threshold = dream_threshold(mode: state.mode, timing: timing)
-            pending = retry_pending?(signal: state.last_signal_at, completed: state.last_dream_completed_at, deferred: state.last_dream_deferred_at)
+            completed_at, deferred_at = state.last_dream_receipts
+            now = Time.now.utc
+            pending = retry_pending?(signal: state.last_signal_at, completed: completed_at, deferred: deferred_at)
             return false if idle < threshold && !(pending && state.last_signal_at && state.mode == :dormant)
-            return false if state.seconds_since_dream_completed < timing[:dream_backoff_interval]
 
-            !pending || state.seconds_since_dream_deferred >= timing[:dream_retry_interval]
+            completed_elapsed = completed_at ? now - completed_at : Float::INFINITY
+            return false if completed_elapsed < timing[:dream_backoff_interval]
+
+            deferred_elapsed = deferred_at ? now - deferred_at : Float::INFINITY
+            !pending || deferred_elapsed >= timing[:dream_retry_interval]
           end
           private_class_method :dream_due?
 
