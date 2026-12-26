@@ -1,5 +1,41 @@
 # Changelog
 
+## [0.1.23] - 2026-12-26
+### Changed
+- Replace the positional heartbeat registration setter with `bind!(operation:)`, require `operation_id:` at submission, and mark the public journal operation as `acknowledge_dream!`.
+
+### Fixed
+- Evaluate dream retry and completion backoffs from one receipt snapshot so a concurrent journal commit cannot make a dream due before either window elapses.
+- Report overlapping heartbeats with canonical `task.skipped` status through Runner and accept both symbol and wire-string status forms in the heartbeat definition.
+- Project a dream deadline only when `extensions.tick.enabled` is exactly `true`; pass the principal directly to Ingress.
+
+
+## [0.1.22] - 2026-12-22
+### Fixed
+- Carry the host’s optional `data.tenant_id` as top-level metadata on tracked Executive goal submissions. The reference engine forwards the key into Runner options but does not persist it to `tasks.tenant_id`; Tasker continuation and tenant-scoped Synapse review depend on the engine-side insert (coordinated core #265). Reject invalid names and release queued goals when the scope changes. Keep unscoped and dream payloads unchanged.
+- Stop admitting timer callbacks while the host shuts down. If GAIA detaches during a heartbeat, preserve its dispatch receipt or report `task.skipped`. Keep standalone execution and normal host errors unchanged outside shutdown.
+- Distinguish skipped, unavailable, deferred and unvisited dream phases from failures in Tick logs. Preserve the returned phases, journal acknowledgment and retry clock. Warn when a handler returns an error alongside a skip.
+- Report overlapping heartbeats as skipped without crediting another tick or submitting a job.
+- Keep the heartbeat responsive during journal storage. A completed write credits only its own review and preserves newer signals, retries and completions.
+- Revoke a departing host's heartbeat with `unbind!(operation:)`. Queued jobs check the original registration even when another boot reuses its callback. A worker that finishes or raises during submission releases its handoff once.
+- Let a dedicated host credit a scoped dream once, after the host rechecks its owner and records the journal. Skipped observations and delegated maintenance keep their own phase outcomes. Stale reviews, failed narration and missing acknowledgments retain deferred backoff.
+- Report a stale dream without exposing private context. Invalidate queued work when its host binding changes.
+- Keep the GAIA 0.10.0 heartbeat working during upgrades. A revoked binding cannot fall back to an older host.
+- Let a host commit the projected idle clock together with the journal receipt. Rejecting or interrupting that write leaves the dream deferred. Concurrent acknowledgments cannot repeat the write.
+
+### Changed
+- Bind the heartbeat at host startup and submit at most one local Executive or Language job per heartbeat. Language receives only an operation ID. A deferred narration earns completion only after the current journal is recorded.
+- Use the same registered local dispatch path for owner-requested and scheduled reviews. A replaced or revoked binding cannot submit a task.
+
+### Added
+- Log the mode, tick number and phase count on explicit status queries. The heartbeat and unchanged idle checks stay quiet.
+- Report restored idle clocks and explain each due mode check before execution. Leave unchanged idle polls and already active clocks quiet.
+- Trace active phases, deadlines and local job handoffs with native logging. Distinguish stale host bindings and rejected journals from a confirmed review while keeping idle ticks quiet.
+- Configure `extensions.tick.dream_retry_interval` independently of completed dream backoff. Deferred work retries after 300 seconds by default on an already idle clock. New activity supersedes the retry, and older saved clocks need no migration.
+- Return `scheduled_mode` alongside the final `mode` so callers can distinguish a completed or deferred dream schedule from a dormant maintenance tick.
+- Project the next eligible dream time from a saved clock and live settings without restoring or advancing the clock.
+- Pass measured elapsed seconds and the current budget to regulation. Include the budget in the final result even when a phase overruns it.
+
 ## [0.1.21] - 2026-12-18
 ### Added
 - Export a minimal idle clock from a dedicated Tick client or GAIA host. Restore a validated clock once on a fresh host so active cooldown and dream backoff survive a restart without replaying signals, phase results or forced modes.

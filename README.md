@@ -7,20 +7,103 @@ Atomic cognitive processing cycle for brain-modeled agentic AI. Implements 16 de
 Tick schedules bounded phase handlers. Registering a handler by itself does not schedule its phase.
 
 LegionIO starts one `Every` actor, `Legion::Extensions::Tick::Actor::Tick`. Its matching runner executes
-`heartbeat`. A running GAIA drains input and reports whether an idle tick has due work.
-Otherwise Tick can run the standalone orchestrator. Cortex disables the timer when it owns scheduling.
+`heartbeat`. GAIA binds its in-process heartbeat at startup and removes it at shutdown.
+GAIA 0.10.0 can still drain signals through its older heartbeat before the host adopts
+registration. Revoking a binding disables that fallback. An unbound current host uses
+the standalone orchestrator. Cortex disables the timer when it owns scheduling.
+
+If another tick is already running, the heartbeat returns
+`{ success: true, status: 'task.skipped', reason: :in_flight }`.
+The overlapping call runs no phases and submits no job.
+
+During shutdown or reload, the timer stops entering Runner when the host sets
+`client.shutting_down` to `true`. A heartbeat already admitted keeps its dispatch
+receipt. If GAIA detaches or returns `:not_started` or `:stale_heartbeat` during
+shutdown before a handoff, Tick reports `task.skipped` with reason
+`:shutting_down`. Outside shutdown those errors remain failures.
+The standalone heartbeat needs no shutdown setting.
 
 For a due step, Tick uses `Legion::Dispatch.submit` to call `Legion::Ingress.run` on the same node.
-The target is `Legion::Extensions::Agentic::Executive::Runners::Goals.advance`.
-The job receives the tick number, the agent start time and a preparation-only flag.
-The heartbeat returns `queued` when Dispatch accepts the submission. Executive returns the
-actual result through Runner, which owns task creation, status reporting and relationship checks.
-Ticks with no due work create no Executive job. The trigger has no HTTP route, subscription or model tool.
+Executive's `Goals.advance` receives an operation ID, the tick number, the agent start time and
+a preparation-only flag. Language's `Dream.review` receives only an operation ID and cannot
+chain a subtask. The heartbeat returns `queued` after Dispatch accepts a submission.
+Runner owns task creation and reports the result. A replaced host invalidates queued work.
+Ticks with no due work create no task. The trigger has no HTTP route, subscription or model tool.
+
+For goal work, Tick sends the installation’s optional `data.tenant_id` as top-level task metadata alongside
+the Executive arguments. The reference engine forwards the key into Runner options but does not persist it
+to `tasks.tenant_id`; coordinated core #265 adds that engine-side insert, so Tasker continuations and
+tenant-scoped Synapse reviews of these goals depend on that follow-up. An unconfigured installation omits
+the tenant. A configured tenant must be a nonempty string. Caller-supplied tenant fields cannot select another
+scope. If the host changes tenant before pickup, Tick releases the pending operation without dispatching it
+under the new tenant. Dream submissions are unchanged.
+
+Hosts install a fresh callable per boot with
+`Legion::Extensions::Tick::Helpers::Heartbeat.bind!(operation: callback)`.
+On shutdown, call `Legion::Extensions::Tick::Helpers::Heartbeat.unbind!(operation: callback)`
+with that boot's callable. A delayed shutdown leaves a replacement host attached.
+Pending jobs verify the original registration again before entering Ingress.
+An authenticated owner can ask GAIA to review the selected project through
+`POST /api/gaia/dream`. GAIA checks the same idle clock, live grants and pending
+work as the timer. A due request uses Tick's existing local Language handoff.
+An early request reports the reason and next eligible time. It cannot force a
+mode, drain input or read a journal. `GET /api/gaia/mind` reports the outcome
+under `activity.dream`.
 
 On an empty heartbeat, GAIA can call `idle_transition` on each person's Tick client.
 The result reports `due` and the target `mode` using the same cooldown and dream
 backoff windows as `execute_tick`. Checking leaves the current mode, tick count,
 and any one-cycle override intact.
+
+### Following a heartbeat
+
+At debug level, Tick reports phase starts, durations, missing prerequisites, worker
+pickup delay and discarded work after a host change. Routine empty ticks stay quiet.
+An `idle_transition` message identifies the due mode and whether a threshold,
+one-tick override or active dream made it due. The check leaves the mode and
+tick number unchanged. A restored clock reports its mode without its timestamps.
+An explicit `tick_status` query emits one debug entry with the mode, tick
+number and phase count. Signal times and phase results stay out of the entry.
+At info level, `action=submit` with `status=queued` records Dispatch acceptance.
+The runner reports task completion. A scoped review gets `action=acknowledge`
+with `status=completed` only after the host accepts the journal.
+Warnings identify refused handoffs, blocked Ingress,
+failed phases, rejected writes and exhausted budgets. Check `next_phase` and
+`skipped` to distinguish an overrun in the final phase from work left unvisited.
+
+The schedule summary counts `visited` and `unvisited` phases. A visited handler
+can return a skip. A deferred unscoped dream groups incomplete phases by
+outcome, including `skipped`, `deferred`, `unavailable`, `no_handler`,
+`no_result`, `partial` and `budget_skipped`. The `failed` group identifies
+actual failures, errors and timeouts. Empty groups are omitted. A dream
+with no usable material stays on the configured retry interval.
+
+### Confirming a scoped dream
+
+Tick returns the scheduled mode in `scheduled_mode` and the final mode in `mode`.
+A scoped dream returns to dormant and starts deferred backoff immediately.
+When the host defers narration to Language, `host.awaiting_dream?(tick_number:)`
+lets it recheck the pending review before appending the journal.
+After the host rechecks the owner, scope and current evidence and stores the journal entry, call
+`host.acknowledge_dream!(tick_number: result.fetch(:tick_number))`
+on the same dedicated host. A successful acknowledgment credits that review once.
+For durable storage, supply a block to `acknowledge_dream!`. It receives the frozen
+clock that would follow a successful write. Return `true` only after the review,
+clock and any authorized work have committed together. A rejection or exception
+keeps deferred backoff. The block may inspect the host but must leave tick and
+mode changes to the scheduler.
+Use one scheduler per client. The scheduler can accept a new signal while journal
+storage runs. Each receipt admits one writer. A late success credits its own
+review and preserves newer activity, deferrals and completions. The storage
+owner must check the live scope and revision before writing the projected clock.
+Missing observations, delegated maintenance and private promotion exclusions keep
+their own phase statuses. A stale review returns `success: false` and
+`status: :stale_dream` from the heartbeat.
+
+A failed or budget-skipped narration stays deferred. A new tick or mode change
+invalidates the pending acknowledgment. It never enters the idle clock, task
+catalog, HTTP routes or model tools. Standalone dreams still require all scheduled
+phases to complete.
 
 The actor owns cadence, startup and cancellation. A queued callback checks whether
 the actor is still active. An invalid mode returns `success: false` and `:invalid_mode`
@@ -56,6 +139,12 @@ Restoration accepts a fresh dormant host once. Invalid input returns
 `reason: :already_active`. Both return `success: false` and leave state intact.
 A successful restore starts with zero ticks and applies the current operating
 settings on the next transition.
+
+To inspect a saved clock before restoring it, call
+`Legion::Extensions::Tick::Helpers::Timing.next_dream_at(clock:, timing: Legion::Settings[:extensions][:tick])`.
+This returns the earliest eligible UTC time, or `nil` for a missing or invalid
+clock or disabled Tick. It leaves the clock alone. The next heartbeat still
+applies any intervening mode transition and checks current policy.
 
 ### Timer settings
 
@@ -97,11 +186,12 @@ promotion bypasses the ordinary timing policy.
 | `sentinel_timeout` | 3600 | Seconds idle before a sentinel becomes dormant. This takes priority over dreaming. |
 | `sentinel_to_dream_threshold` | 600 | Seconds idle before a sentinel can dream. |
 | `dream_idle_threshold` | 1800 | Seconds idle before a dormant agent can dream. |
-| `dream_backoff_interval` | 1800 | Seconds to wait after both a completed dream and a deferred dream. |
+| `dream_backoff_interval` | 1800 | Seconds to wait after a completed dream. |
+| `dream_retry_interval` | 300 | Seconds to wait after a deferred, interrupted or budget-skipped dream. |
 | `high_salience_threshold` | 0.7 | Minimum salience for immediate activation, from 0 to 1. A direct human turn always qualifies. |
 | `mode_history_limit` | 50 | Positive integer count of recent mode entries to retain. Lowering the limit trims excess entries on the next mode change. |
 
-The five time windows require positive finite numbers. The salience threshold
+All six time windows require positive finite numbers. The salience threshold
 must be finite. Use `extensions.tick.tick_budgets` to reduce the time available
 to individual modes. The following defaults are also their hard ceilings.
 
@@ -136,7 +226,7 @@ Signal salience and time since the last signal determine the active mode. These 
 - A quieter non-human signal wakes a dormant agent into `sentinel`.
 - An active agent stays active for 300 seconds after the latest direct or high-salience signal. An empty tick during this interval keeps the existing mode.
 - A sentinel can dream after 600 seconds of inactivity and becomes dormant after 3,600 seconds.
-- A dormant agent can dream after 1,800 seconds of inactivity. A finished or deferred dream returns the agent to dormant and starts the backoff interval.
+- A dormant agent can dream after 1,800 seconds of inactivity. After a deferral it can retry in 300 seconds without a fresh signal or another idle window. A new signal supersedes that retry. A completed dream always retains its own 1,800-second backoff.
 - Emergency triggers `:firmware_violation` and `:extinction_protocol` promote the agent immediately.
 
 ## 16 Active Phases (full_active)
@@ -162,6 +252,8 @@ All phases share the mode's time budget. The scheduler checks the monotonic
 clock before starting each phase. A running handler can finish even if it exceeds
 the budget. By default, the first direct human interaction gets the 16-phase, five-second
 active schedule. Optional work shares that budget and is disabled by default.
+Regulation receives elapsed time and the active budget in seconds. The final
+result includes `elapsed` and `budget` even when regulation was skipped.
 
 ## 10 Dream Phases (dormant_active)
 
@@ -282,8 +374,8 @@ The `Legion::Extensions::Tick::Helpers::State` object persists across ticks and 
 - `mode` - current operating mode
 - `tick_count` - total ticks executed
 - `last_signal_at` / `last_high_salience_at` - timestamps driving mode decay
-- `last_dream_completed_at` - most recent fully successful dream cycle
-- `last_dream_deferred_at` - most recent incomplete, failed, unhandled, or interrupted dream; both timestamps enforce dream backoff
+- `last_dream_completed_at` - most recent successful standalone cycle or acknowledged scoped journal
+- `last_dream_deferred_at` - most recent incomplete, failed, unhandled or interrupted dream. The existing five-field clock retains both timestamps for restart.
 - `phase_results` - results from the current tick's phases
 - `mode_history` - timestamped mode changes and the initial mode, retaining the latest 50 entries by default
 

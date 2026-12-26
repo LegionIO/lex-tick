@@ -27,7 +27,8 @@ module Legion
                          signals: { type: :array }, phase_handlers: { type: :hash }, enabled_optional_phases: { type: :array }
                        },
                        outputs:          {
-                         success: { type: :boolean }, tick_number: { type: :integer }, mode: { type: :symbol }, elapsed: { type: :float },
+                         success: { type: :boolean }, tick_number: { type: :integer }, mode: { type: :symbol }, scheduled_mode: { type: :symbol },
+                         elapsed: { type: :float }, budget: { type: :float },
                          phases_scheduled: { type: :array }, phases_executed: { type: :array }, phases_skipped: { type: :array },
                          results: { type: :hash }, identity: { type: :string }, conversation_id: { type: :string }, exchange_id: { type: :string }
                        }
@@ -100,7 +101,10 @@ module Legion
           # an override, advancing the clock or starting another timer.
           def idle_transition(**)
             state = tick_state
-            return { success: true, due: true, mode: state.mode } if @mode_forced || state.mode == :dormant_active
+            if @mode_forced || state.mode == :dormant_active
+              log.debug { "[tick] action=idle_transition due=true target=#{state.mode} reason=#{@mode_forced ? :forced : :dream_active}" }
+              return { success: true, due: true, mode: state.mode }
+            end
 
             timing = state.settings
             Legion::Extensions::Tick::Helpers::Timing.validate!(settings: timing)
@@ -108,17 +112,20 @@ module Legion
             target = Legion::Extensions::Tick::Helpers::Timing.next_mode(
               state: state, activity: activity, timing: timing, dream_complete: false
             )
-            { success: true, due: target != state.mode, mode: target }
+            due = target != state.mode
+            log.debug { "[tick] action=idle_transition due=true current=#{state.mode} target=#{target} reason=threshold" } if due
+            { success: true, due: due, mode: target }
           end
 
           def tick_status(**)
             status = tick_state.to_h.merge(success: true)
-            log.debug "[tick] status query: mode=#{status[:mode]} tick_count=#{status[:tick_count]}"
+            log.debug { "[tick] action=tick_status mode=#{status[:mode]} tick=#{status[:tick_count]} phases=#{status[:phases_completed].size}" }
             status
           end
 
           def set_mode(mode:, **)
             unless Legion::Extensions::Tick::Helpers::Constants::MODES.include?(mode)
+              log.warn '[tick] action=set_mode status=rejected reason=invalid_mode'
               return { success: false, error: :invalid_mode, valid_modes: Legion::Extensions::Tick::Helpers::Constants::MODES }
             end
 
@@ -136,11 +143,9 @@ module Legion
             state.increment_tick
             state.record_activity(high_salience: activity[:high]) if activity[:present]
 
-            log.debug "[tick] ##{state.tick_count} starting | mode=#{state.mode} signals=#{signals.size} max_salience=#{activity[:salience].round(2)}"
-
             # A forced mode overrides exactly one automatic evaluation.
             if @mode_forced
-              log.debug "[tick] ##{state.tick_count} skipping mode evaluation (mode forced to #{state.mode})"
+              log.debug { "[tick] action=transition status=skipped reason=forced mode=#{state.mode}" }
               @mode_forced = false
             else
               apply_transition(state: state, activity: activity, timing: timing)
@@ -181,28 +186,38 @@ module Legion
 
           def execute_tick_impl(state:, phases:, budget:, signals:, phase_handlers:, context:, history_limit:)
             start_time = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+            scheduled_mode = state.mode
             ctx = {
               budget:         budget,
               start_time:     start_time,
               phase_handlers: phase_handlers,
               signals:        signals,
-              context:        context
+              context:        context.except(:elapsed, :budget)
             }
             results = run_phases(phases, state, ctx)
-            finish_dream_cycle(state: state, phases: phases, results: results, history_limit: history_limit)
+            finish_dream_cycle(state: state, phases: phases, results: results, history_limit: history_limit, context: context, signals: signals)
 
             total_elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - start_time
             skipped = phases - results.keys
-            log_tick_complete(state, results, phases, total_elapsed, skipped)
+            if total_elapsed >= budget
+              log.warn "[tick] action=deadline tick=#{state.tick_count} mode=#{scheduled_mode} elapsed_ms=#{(total_elapsed * 1000).round(1)} " \
+                       "budget_ms=#{(budget * 1000).round(1)} skipped=#{skipped.size} next_phase=#{skipped.first || :none}"
+            end
+            if signals.any? || scheduled_mode == :dormant_active
+              log.info "[tick] action=schedule tick=#{state.tick_count} mode=#{scheduled_mode} visited=#{results.size} unvisited=#{skipped.size} " \
+                       "elapsed_ms=#{(total_elapsed * 1000).round(1)}"
+            end
 
             {
               success:          true,
               tick_number:      state.tick_count,
+              scheduled_mode:   scheduled_mode,
               mode:             state.mode,
               phases_scheduled: phases,
               phases_executed:  results.keys,
               phases_skipped:   skipped,
               results:          results,
+              budget:           budget.to_f,
               elapsed:          total_elapsed
             }.merge(context.slice(:identity, :conversation_id, :exchange_id))
           rescue StandardError => e
@@ -222,15 +237,18 @@ module Legion
             results = {}
             budget = ctx[:budget]
             start_time = ctx[:start_time]
-            log.debug "[tick] ##{state.tick_count} running #{phases.size} phases with #{budget}s budget"
+            if ctx[:signals].any? || state.mode == :dormant_active
+              log.debug do
+                "[tick] action=schedule mode=#{state.mode} signals=#{ctx[:signals].size} phases=#{phases.size} budget_ms=#{(budget * 1000).round(1)}"
+              end
+            end
             phases.each do |phase|
               elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - start_time
-              if elapsed >= budget
-                log.debug "[tick] ##{state.tick_count} budget exhausted at #{elapsed.round(3)}s, skipping remaining phases"
-                break
-              end
+              break if elapsed >= budget
 
-              result = run_single_phase(phase, ctx[:phase_handlers][phase], state, ctx[:signals], results, **ctx[:context])
+              context = ctx[:context]
+              context = context.merge(elapsed: elapsed, budget: budget.to_f) if phase == :homeostasis_regulation
+              result = run_single_phase(phase, ctx[:phase_handlers][phase], state, ctx[:signals], results, **context)
               state.record_phase(phase: phase, result: result)
               results[phase] = result
             end
@@ -238,13 +256,44 @@ module Legion
           end
 
           def run_single_phase(phase, handler, state, signals, results, **context)
-            phase_start = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+            tick = state.tick_count
             unavailable = phase_unavailable(phase: phase, handler: handler, results: results)
+            active = signals.any? || state.mode == :dormant_active
+            log.debug { "[tick] action=phase tick=#{tick} phase=#{phase} status=starting" } if active && !unavailable
+            phase_start = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
             result = unavailable || handler.call(**context, state: state, signals: signals, prior_results: results)
             phase_elapsed = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - phase_start) * 1000).round(3)
-            status = result.is_a?(Hash) ? (result[:status] || :ok) : :ok
-            log.debug "[tick] ##{state.tick_count} phase=#{phase} status=#{status} (#{phase_elapsed}ms)"
+            status = phase_outcome(result)
+            if phase_failed?(status: status)
+              log.warn "[tick] action=phase tick=#{tick} phase=#{phase} status=#{status} elapsed_ms=#{phase_elapsed}"
+            elsif active
+              log.debug do
+                reason = " reason=#{unavailable[:reason]}" if unavailable && unavailable[:reason]
+                "[tick] action=phase tick=#{tick} phase=#{phase} status=#{status}#{reason} elapsed_ms=#{phase_elapsed}"
+              end
+            end
             unavailable ? result.merge(meaningful: false, elapsed_ms: phase_elapsed) : result
+          end
+
+          def phase_failed?(status:)
+            %i[failed error failure timeout].include?(status)
+          end
+
+          def phase_outcome(result)
+            if !result.is_a?(Hash) || result.empty?
+              :no_result
+            elsif Legion::Extensions::Tick::Helpers::Constants::INCOMPLETE_PHASE_STATUSES.include?(result[:status]) &&
+                  (!result[:error] || phase_failed?(status: result[:status]))
+              result[:status]
+            elsif result[:success] == false || result[:error]
+              :failed
+            elsif result[:skip] || result[:skipped]
+              :skipped
+            elsif result[:deferred]
+              :deferred
+            else
+              result[:meaningful] == false ? :no_result : :ok
+            end
           end
 
           def phase_unavailable(phase:, handler:, results:)
@@ -260,33 +309,54 @@ module Legion
           end
 
           def phase_complete?(result)
-            result.is_a?(Hash) && result.any? &&
-              !result.values_at(:success, :meaningful).include?(false) &&
-              result.values_at(:error, :skipped, :skip, :deferred).none? &&
-              !Legion::Extensions::Tick::Helpers::Constants::INCOMPLETE_PHASE_STATUSES.include?(result[:status])
+            phase_outcome(result) == :ok
           end
 
-          def log_tick_complete(state, results, phases, total_elapsed, skipped)
-            skipped_suffix = skipped.empty? ? '' : " skipped=#{skipped}"
-            log.debug "[tick] ##{state.tick_count} complete | mode=#{state.mode} " \
-                      "phases=#{results.size}/#{phases.size} " \
-                      "elapsed=#{(total_elapsed * 1000).round(1)}ms#{skipped_suffix}"
+          def incomplete_dream_phases(phases:, results:)
+            phases.group_by do |phase|
+              status = results.key?(phase) ? phase_outcome(results[phase]) : :budget_skipped
+              phase_failed?(status: status) ? :failed : status
+            end.except(:ok)
           end
 
-          def finish_dream_cycle(state:, phases:, results:, history_limit:)
+          def finish_dream_cycle(state:, phases:, results:, history_limit:, context:, signals:)
             return unless state.mode == :dormant_active
             return unless phases == Legion::Extensions::Tick::Helpers::Constants::DREAM_PHASES
 
-            skipped = phases - results.keys
-            failed = results.reject { |_, result| phase_complete?(result) }.keys
             state.transition_to(new_mode: :dormant, history_limit: history_limit)
-            if skipped.empty? && failed.empty?
+            if context[:dream]
+              ready = pending_journal?(context: context, signals: signals, results: results)
+              state.record_dream_deferred(awaiting_journal: ready)
+              log.debug { "[tick] action=dream status=deferred reason=#{ready ? :pending_journal : :ineligible_review}" }
+              return
+            end
+
+            incomplete = incomplete_dream_phases(phases: phases, results: results)
+            if incomplete.empty?
               state.record_dream_completed
               log.info '[tick] dream cycle complete; backing off to dormant'
             else
               state.record_dream_deferred
-              log.info "[tick] dream cycle deferred; backing off to dormant skipped=#{skipped} failed=#{failed}"
+              details = incomplete.map { |status, names| "#{status}=#{names}" }.join(' ')
+              log.info "[tick] dream cycle deferred tick=#{state.tick_count} mode=dormant #{details}"
             end
+          end
+
+          # A trusted in-process callback may defer narration to the job engine.
+          # The receipt remains provisional until the host verifies the journal.
+          def pending_journal?(context:, signals:, results:)
+            dream = context[:dream]
+            narration = results[:dream_narration]
+            signals.empty? && dream.is_a?(Hash) && !dream[:scope].to_s.strip.empty? &&
+              !context[:identity].to_s.strip.empty? && dream[:identity] == context[:identity] &&
+              narration.is_a?(Hash) && journal_candidate?(dream: dream, narration: narration)
+          end
+
+          def journal_candidate?(dream:, narration:)
+            completed = phase_complete?(narration) && narration[:status] == :completed && narration[:success] == true
+            deferred = dream[:defer].is_a?(Proc) && narration[:status] == :deferred && narration[:reason] == :pending_journal &&
+                       narration[:success] != false && narration.values_at(:error, :skip, :skipped).none?
+            completed || deferred
           end
 
           def tick_state

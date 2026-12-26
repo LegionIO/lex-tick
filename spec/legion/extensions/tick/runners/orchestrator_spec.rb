@@ -22,6 +22,7 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator do
     end
     expect(described_class.definition_for(:set_mode)[:inputs]).to include(mode: { type: :symbol, required: true })
     expect(described_class.definition_for(:idle_transition)[:outputs]).to include(due: { type: :boolean }, mode: { type: :symbol })
+    expect(described_class.definition_for(:execute_tick)[:outputs]).to include(elapsed: { type: :float }, budget: { type: :float })
   end
 
   it 'returns an explicit success flag on all normal runner results' do
@@ -40,6 +41,31 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator do
   end
 
   describe '#idle_transition' do
+    it 'reports a due transition at debug level without logging empty polls or applying the transition' do
+      now = Time.now.utc
+      allow(Time).to receive(:now) { now }
+      client.execute_tick(signals: [{ source_type: :human_direct, value: 'private input' }])
+      events = []
+      allow(client.log).to receive(:debug) { |&message| events << message.call }
+      expect(client.log).not_to receive(:info)
+      3.times { expect(client.idle_transition).to include(due: false) }
+      expect(events).to be_empty
+      now += Legion::Extensions::Tick.default_settings[:active_timeout]
+      expect(client.idle_transition).to include(due: true, mode: :sentinel)
+      expect(events).to eq(['[tick] action=idle_transition due=true current=full_active target=sentinel reason=threshold'])
+      expect(client.tick_status).to include(mode: :full_active, tick_count: 1)
+      expect(events.last).to eq('[tick] action=tick_status mode=full_active tick=1 phases=16')
+    end
+
+    it 'distinguishes an override from an already active dream' do
+      active = Legion::Extensions::Tick::Client.new(mode: :dormant_active)
+      client.set_mode(mode: :sentinel)
+      expect(client.log).to receive(:debug) { |&message| expect(message.call).to include('target=sentinel reason=forced') }
+      expect(active.log).to receive(:debug) { |&message| expect(message.call).to include('target=dormant_active reason=dream_active') }
+      expect(client.idle_transition).to include(due: true, mode: :sentinel)
+      expect(active.idle_transition).to include(due: true, mode: :dormant_active)
+    end
+
     it 'uses the same idle and backoff clocks as execution without advancing the tick' do
       now = Time.now.utc
       started = now
@@ -171,6 +197,23 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator do
       expect(result[:phases_executed]).to include(:action_selection)
     end
 
+    it 'visits installation readiness once on the first direct turn and leaves it out of idle dreams' do
+      checks = []
+      handlers = {
+        procedural_check: lambda { |**|
+          checks << :read
+          { scope: :installation, firmware_loaded: true }
+        },
+        action_selection: ->(prior_results:, **) { { readiness: prior_results.fetch(:procedural_check) } }
+      }
+      active = client.execute_tick(signals: [{ source_type: :human_direct, salience: 0.0 }], phase_handlers: handlers)
+      expect(active).to include(scheduled_mode: :full_active, mode: :full_active)
+      expect(active.dig(:results, :action_selection, :readiness)).to eq(scope: :installation, firmware_loaded: true)
+      client.set_mode(mode: :dormant_active)
+      expect(client.execute_tick(phase_handlers: handlers)[:phases_executed]).not_to include(:procedural_check)
+      expect(checks).to eq([:read])
+    end
+
     it 'lets a direct turn interrupt an automatic dream without waiting for a second message' do
       dreamer = Legion::Extensions::Tick::Client.new(mode: :dormant_active)
       result = dreamer.execute_tick(signals: [{ source_type: :human_direct, value: 'hello' }])
@@ -182,12 +225,35 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator do
     end
 
     it 'honors the full-active budget even on the first direct turn' do
+      expect(client.log).to receive(:warn).with(a_string_including('action=deadline', 'budget_ms=5000', 'skipped=16', 'next_phase=sensory_processing'))
       advance_clock_by(seconds: 6.0)
 
       result = client.execute_tick(signals: [{ source_type: :human_direct, value: 'hello' }])
 
       expect(result[:phases_executed]).to be_empty
       expect(result[:phases_skipped]).to eq(Legion::Extensions::Tick::Helpers::Constants::PHASES)
+    end
+
+    it 'traces active phases lazily without reporting arbitrary handler values or logging idle polls' do
+      events = []
+      allow(client.log).to receive(:debug) { |&message| events << message.call }
+      allow(client.log).to receive(:info) { |message| events << message }
+      allow(client.log).to receive(:warn) { |message| events << message }
+      client.execute_tick
+      expect(events).to be_empty
+      expect(client.tick_status).to include(mode: :dormant, tick_count: 1, phases_completed: [:memory_consolidation])
+      expect(events).to eq(['[tick] action=tick_status mode=dormant tick=1 phases=1'])
+
+      failure = { status: 'private status', success: false, error: 'private exception' }
+      handlers = { sensory_processing: ->(**) { failure } }
+      result = client.execute_tick(signals: [{ source_type: :human_direct, value: 'private content' }], phase_handlers: handlers,
+                                   identity: 'private identity', enabled_optional_phases: [:global_workspace])
+      expect(result.dig(:results, :sensory_processing)).to equal(failure)
+      expect(events).to include(a_string_including('phase=sensory_processing status=starting'),
+                                a_string_including('phase=sensory_processing status=failed elapsed_ms='),
+                                a_string_including('phase=global_workspace status=unavailable reason=missing_handler'),
+                                a_string_including('action=schedule', 'visited=17', 'elapsed_ms='))
+      expect(events.join).not_to include('private')
     end
 
     it 'honors an explicitly forced mode for exactly one tick' do
@@ -228,6 +294,56 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator do
       expect(result[:phases_executed]).to eq([:memory_consolidation])
     end
 
+    it 'reports expected dream skips separately while preserving the public result and retry interval' do
+      entries = []
+      allow(client.log).to receive(:info) { |message| entries << message }
+      client.send(:tick_state).record_signal
+      client.set_mode(mode: :dormant_active)
+      handlers = dream_handlers.transform_values { ->(**) { { status: :skipped, meaningful: false } } }
+      handlers[:consolidation_commit] = ->(**) { { status: :deferred, reason: :background_consolidation_actor } }
+      handlers[:knowledge_promotion] = ->(**) { { status: :unavailable, meaningful: false } }
+      handlers[:dream_narration] = ->(**) { { skip: true, reason: :no_dream_content } }
+      result = client.execute_tick(phase_handlers: handlers)
+
+      skipped = handlers.keys - %i[consolidation_commit knowledge_promotion]
+      summary = entries.find { |line| line.include?('dream cycle deferred') }
+      expect(summary).to include("skipped=#{skipped}", 'deferred=[:consolidation_commit]', 'unavailable=[:knowledge_promotion]')
+      expect(summary).not_to include('failed=', 'budget_skipped=')
+      expect(entries).to include(a_string_including('visited=10 unvisited=0'))
+      expect(result).to include(success: true, scheduled_mode: :dormant_active, mode: :dormant, phases_executed: handlers.keys, phases_skipped: [])
+      expect(result.dig(:results, :dream_narration)).to eq(skip: true, reason: :no_dream_content)
+      clock = client.idle_clock
+      expect(clock[:last_dream_completed_at]).to be_nil
+      settings = Legion::Settings[:extensions][:tick]
+      retry_at = Legion::Extensions::Tick::Helpers::Timing.next_dream_at(clock: clock, timing: settings)
+      expect(retry_at).to eq(Time.at(0, clock[:last_dream_deferred_at], :microsecond) + settings[:dream_retry_interval])
+    end
+
+    it 'warns on genuine failures even when an error accompanies a skip and preserves each returned status' do
+      entries = []
+      warnings = []
+      allow(client.log).to receive(:info) { |message| entries << message }
+      allow(client.log).to receive(:warn) { |message| warnings << message }
+      client.set_mode(mode: :dormant_active)
+      handlers = dream_handlers.except(:memory_audit).merge(
+        association_walk:       ->(**) {},
+        identity_entropy_check: ->(**) { { status: :partial } },
+        dream_reflection:       ->(**) { { status: :timeout } },
+        partner_reflection:     ->(**) { { status: :skipped, error: :provider_failed } },
+        dream_narration:        ->(**) { { success: false } }
+      )
+      result = client.execute_tick(phase_handlers: handlers)
+      summary = entries.find { |line| line.include?('dream cycle deferred') }
+      expect(summary).to include('no_handler=[:memory_audit]', 'no_result=[:association_walk]', 'partial=[:identity_entropy_check]',
+                                 'failed=[:dream_reflection, :partner_reflection, :dream_narration]')
+      expect(warnings).to contain_exactly(a_string_including('phase=dream_reflection status=timeout'),
+                                          a_string_including('phase=partner_reflection status=failed'),
+                                          a_string_including('phase=dream_narration status=failed'))
+      expect(result.dig(:results, :partner_reflection)).to eq(status: :skipped, error: :provider_failed)
+      expect(client.tick_status[:last_dream_completed_at]).to be_nil
+      expect(client.tick_status[:last_dream_deferred_at]).not_to be_nil
+    end
+
     it 'backs off to dormant when a dream phase fails' do
       client.set_mode(mode: :dormant_active)
 
@@ -241,6 +357,8 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator do
 
     it 'backs off to dormant when the dream tick budget is exhausted before all phases run' do
       advance_clock_by(seconds: 6.0)
+      entries = []
+      allow(client.log).to receive(:info) { |message| entries << message }
 
       client.set_mode(mode: :dormant_active)
       result = client.execute_tick
@@ -248,6 +366,8 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator do
       expect(result[:mode]).to eq(:dormant)
       expect(result[:phases_executed]).to be_empty
       expect(result[:phases_skipped]).to eq(Legion::Extensions::Tick::Helpers::Constants::DREAM_PHASES)
+      expect(entries).to include(a_string_including("budget_skipped=#{result[:phases_skipped]}"))
+      expect(entries.join).not_to include('failed=')
       expect(client.tick_status[:last_dream_completed_at]).to be_nil
       expect(client.tick_status[:last_dream_deferred_at]).not_to be_nil
     end
@@ -292,6 +412,30 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator do
       expect(client.tick_status[:last_dream_deferred_at]).not_to be_nil
       expect(client.execute_tick(phase_handlers: handlers)[:phases_executed]).to eq([:memory_consolidation])
       expect(calls).to eq([:audit])
+    end
+
+    it 'supplies measured seconds only to regulation and reports the final overrun' do
+      expect(client.log).to receive(:warn).with(a_string_including('action=deadline', 'elapsed_ms=5600', 'skipped=1', 'next_phase=post_tick_reflection'))
+      now = 0.0
+      allow(Process).to receive(:clock_gettime).and_call_original
+      allow(Process).to receive(:clock_gettime).with(Process::CLOCK_MONOTONIC) { now }
+      seen = {}
+      handlers = {
+        sensory_processing:     lambda { |**args|
+          seen[:before] = args.slice(:elapsed, :budget)
+          now = 4.8
+          { status: :completed }
+        },
+        homeostasis_regulation: lambda { |**args|
+          seen[:regulation] = args.slice(:elapsed, :budget)
+          now = 5.6
+          { status: :completed }
+        }
+      }
+      result = client.execute_tick(signals: [{ source_type: :human_direct }], phase_handlers: handlers, elapsed: 99, budget: 500)
+      expect(seen).to eq(before: {}, regulation: { elapsed: 4.8, budget: 5.0 })
+      expect(result).to include(elapsed: 5.6, budget: 5.0)
+      expect(result[:phases_skipped]).to include(:post_tick_reflection)
     end
 
     it 'uses monotonic time even when the wall clock steps backwards' do
@@ -372,15 +516,24 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator do
       expect(client.evaluate_mode_transition).to include(new_mode: :dormant)
     end
 
-    it 'requires both completed and deferred dreams to clear the configured backoff' do
-      policy.merge!(dream_idle_threshold: 10, dream_backoff_interval: 5)
+    it 'requires successful and deferred attempts to clear their respective intervals' do
+      policy.merge!(dream_idle_threshold: 10, dream_backoff_interval: 5, dream_retry_interval: 3)
+      now = Time.utc(2026, 2, 6)
+      allow(Time).to receive(:now) { now }
       state = client.send(:tick_state)
-      allow(state).to receive(:seconds_since_signal).and_return(9.0, 10.0)
+      state.record_signal
+      now += 9
       expect(client.evaluate_mode_transition).to include(transitioned: false)
-      allow(state).to receive(:seconds_since_dream_completed).and_return(4.0, 5.0)
-      allow(state).to receive(:seconds_since_dream_deferred).and_return(4.0, 5.0)
+      now += 1
+      state.record_dream_completed
+      now += 1
+      state.record_dream_deferred
+      now += 3
       expect(client.evaluate_mode_transition).to include(transitioned: false)
+      state.record_dream_deferred
+      now += 1
       expect(client.evaluate_mode_transition).to include(transitioned: false)
+      now += 2
       expect(client.evaluate_mode_transition).to include(new_mode: :dormant_active)
     end
 
@@ -635,7 +788,7 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator do
         state = client.send(:tick_state)
         state.record_dream_completed
         allow(state).to receive(:seconds_since_signal).and_return(1801.0)
-        allow(state).to receive(:seconds_since_dream_completed).and_return(1801.0)
+        allow(state).to receive(:last_dream_receipts).and_return([Time.now.utc - 1801, nil])
 
         result = client.evaluate_mode_transition
 
