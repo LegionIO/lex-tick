@@ -496,9 +496,10 @@ RSpec.describe Legion::Extensions::Tick::Actor::Tick do
       expect(runner.heartbeat).to include(status: :standalone)
     end
 
-    it 'reports a rejected GAIA tick without submitting an Executive job' do
-      allow(host).to receive(:heartbeat).and_return(error: :contained)
+    it 'logs the returned host error without exposing private context or submitting an Executive job' do
+      allow(host).to receive(:heartbeat).and_return(error: :contained, identity: 'reader', results: { private: true })
       expect(Legion::Dispatch).not_to receive(:submit)
+      expect(runner.log).to receive(:warn).with('[tick] action=heartbeat status=failed reason=host_error error=contained')
       expect(runner.heartbeat).to eq(success: false, status: :contained)
     end
 

@@ -71,6 +71,10 @@ Warnings identify refused handoffs, blocked Ingress,
 failed phases, rejected writes and exhausted budgets. Check `next_phase` and
 `skipped` to distinguish an overrun in the final phase from work left unvisited.
 
+A host-returned error adds its code to the warning, such as
+`action=heartbeat status=failed reason=host_error error=contained`.
+The runner keeps that code as its failed `status`; private host context stays out of the warning.
+
 The schedule summary counts `visited` and `unvisited` phases. A visited handler
 can return a skip. A deferred unscoped dream groups incomplete phases by
 outcome, including `skipped`, `deferred`, `unavailable`, `no_handler`,

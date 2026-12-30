@@ -51,7 +51,7 @@ module Legion
 
           def heartbeat_result(result:, submission:, **)
             if result[:error]
-              log.warn '[tick] action=heartbeat status=failed reason=host_error'
+              log.warn "[tick] action=heartbeat status=failed reason=host_error error=#{result[:error]}"
               return { success: false, status: result[:error] }
             end
             if result[:status] == :skipped && result[:reason] == :stale_dream

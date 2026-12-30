@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.1.24] - 2026-12-30
+### Fixed
+- Include the returned host error code in failed heartbeat warnings without copying private host context or changing the failed runner result.
+
 ## [0.1.23] - 2026-12-26
 ### Changed
 - Replace the positional heartbeat registration setter with `bind!(operation:)`, require `operation_id:` at submission, and mark the public journal operation as `acknowledge_dream!`.
