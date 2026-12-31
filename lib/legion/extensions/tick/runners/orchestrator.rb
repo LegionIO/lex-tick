@@ -203,9 +203,9 @@ module Legion
               log.warn "[tick] action=deadline tick=#{state.tick_count} mode=#{scheduled_mode} elapsed_ms=#{(total_elapsed * 1000).round(1)} " \
                        "budget_ms=#{(budget * 1000).round(1)} skipped=#{skipped.size} next_phase=#{skipped.first || :none}"
             end
-            if signals.any? || scheduled_mode == :dormant_active
-              log.info "[tick] action=schedule tick=#{state.tick_count} mode=#{scheduled_mode} visited=#{results.size} unvisited=#{skipped.size} " \
-                       "elapsed_ms=#{(total_elapsed * 1000).round(1)}"
+            log.debug do
+              "[tick] action=schedule tick=#{state.tick_count} mode=#{scheduled_mode} visited=#{results.size} unvisited=#{skipped.size} " \
+                "elapsed_ms=#{(total_elapsed * 1000).round(1)}"
             end
 
             {
@@ -237,10 +237,8 @@ module Legion
             results = {}
             budget = ctx[:budget]
             start_time = ctx[:start_time]
-            if ctx[:signals].any? || state.mode == :dormant_active
-              log.debug do
-                "[tick] action=schedule mode=#{state.mode} signals=#{ctx[:signals].size} phases=#{phases.size} budget_ms=#{(budget * 1000).round(1)}"
-              end
+            log.debug do
+              "[tick] action=schedule mode=#{state.mode} signals=#{ctx[:signals].size} phases=#{phases.size} budget_ms=#{(budget * 1000).round(1)}"
             end
             phases.each do |phase|
               elapsed = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - start_time
@@ -258,15 +256,14 @@ module Legion
           def run_single_phase(phase, handler, state, signals, results, **context)
             tick = state.tick_count
             unavailable = phase_unavailable(phase: phase, handler: handler, results: results)
-            active = signals.any? || state.mode == :dormant_active
-            log.debug { "[tick] action=phase tick=#{tick} phase=#{phase} status=starting" } if active && !unavailable
+            log.debug { "[tick] action=phase tick=#{tick} phase=#{phase} status=starting" } unless unavailable
             phase_start = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
             result = unavailable || handler.call(**context, state: state, signals: signals, prior_results: results)
             phase_elapsed = ((::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - phase_start) * 1000).round(3)
             status = phase_outcome(result)
             if phase_failed?(status: status)
               log.warn "[tick] action=phase tick=#{tick} phase=#{phase} status=#{status} elapsed_ms=#{phase_elapsed}"
-            elsif active
+            else
               log.debug do
                 reason = " reason=#{unavailable[:reason]}" if unavailable && unavailable[:reason]
                 "[tick] action=phase tick=#{tick} phase=#{phase} status=#{status}#{reason} elapsed_ms=#{phase_elapsed}"

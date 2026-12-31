@@ -30,7 +30,6 @@ RSpec.shared_context 'a hosted Tick timer' do
   end
 
   before do
-    hide_const('Legion::Extensions::Cortex')
     hide_const('Legion::Gaia')
     stub_const('Legion::Dispatch', Module.new)
     stub_const('Legion::Ingress', Module.new)

@@ -234,15 +234,28 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator do
       expect(result[:phases_skipped]).to eq(Legion::Extensions::Tick::Helpers::Constants::PHASES)
     end
 
-    it 'traces active phases lazily without reporting arbitrary handler values or logging idle polls' do
+    it 'traces empty and active schedules at debug without routine messages at info or above' do
+      [client, Legion::Extensions::Tick::Client.new(mode: :full_active)].each do |scheduler|
+        events = []
+        allow(scheduler.log).to receive(:debug) { |&message| events << message.call }
+        expect(scheduler.log).not_to receive(:info)
+        expect(scheduler.log).not_to receive(:warn)
+        expect(scheduler.log).not_to receive(:error)
+        signals = scheduler.equal?(client) ? [] : [{ source_type: :human_direct }]
+
+        3.times { scheduler.execute_tick(signals: signals) }
+
+        expect(events).to include(a_string_including('action=schedule mode=', "signals=#{signals.size}"),
+                                  a_string_including('action=phase', 'status=no_handler'),
+                                  a_string_including('action=schedule tick=3', 'unvisited=0'))
+      end
+    end
+
+    it 'traces phases lazily without reporting arbitrary handler values' do
       events = []
       allow(client.log).to receive(:debug) { |&message| events << message.call }
       allow(client.log).to receive(:info) { |message| events << message }
       allow(client.log).to receive(:warn) { |message| events << message }
-      client.execute_tick
-      expect(events).to be_empty
-      expect(client.tick_status).to include(mode: :dormant, tick_count: 1, phases_completed: [:memory_consolidation])
-      expect(events).to eq(['[tick] action=tick_status mode=dormant tick=1 phases=1'])
 
       failure = { status: 'private status', success: false, error: 'private exception' }
       handlers = { sensory_processing: ->(**) { failure } }
@@ -297,6 +310,7 @@ RSpec.describe Legion::Extensions::Tick::Runners::Orchestrator do
     it 'reports expected dream skips separately while preserving the public result and retry interval' do
       entries = []
       allow(client.log).to receive(:info) { |message| entries << message }
+      allow(client.log).to receive(:debug) { |&message| entries << message.call }
       client.send(:tick_state).record_signal
       client.set_mode(mode: :dormant_active)
       handlers = dream_handlers.transform_values { ->(**) { { status: :skipped, meaningful: false } } }

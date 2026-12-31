@@ -58,12 +58,6 @@ RSpec.describe Legion::Extensions::Tick::Actor::Tick do
     expect { |fire| actor.runner(&fire) }.not_to yield_control
   end
 
-  it 'does not create a timer when Cortex owns scheduling' do
-    stub_const('Legion::Extensions::Cortex', Module.new)
-    expect(actor).not_to be_enabled
-    expect(actor.schedule).to be_nil
-  end
-
   it 'drains a pre-binding agent without lending it a dispatcher or reviving a detached host' do
     script = <<~RUBY
       require 'legion/extensions/tick/helpers/heartbeat'

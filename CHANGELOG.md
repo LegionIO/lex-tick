@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.1.25] - 2026-12-31
+### Fixed
+- Remove the obsolete timer suppression for the retired scheduler.
+- Restore debug schedule and phase traces on empty ticks, and keep recurring schedule summaries at debug instead of info. Preserve actionable warnings and native exception reporting.
+
 ## [0.1.24] - 2026-12-30
 ### Fixed
 - Include the returned host error code in failed heartbeat warnings without copying private host context or changing the failed runner result.

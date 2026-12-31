@@ -10,7 +10,7 @@ LegionIO starts one `Every` actor, `Legion::Extensions::Tick::Actor::Tick`. Its 
 `heartbeat`. GAIA binds its in-process heartbeat at startup and removes it at shutdown.
 GAIA 0.10.0 can still drain signals through its older heartbeat before the host adopts
 registration. Revoking a binding disables that fallback. An unbound current host uses
-the standalone orchestrator. Cortex disables the timer when it owns scheduling.
+the standalone orchestrator.
 
 If another tick is already running, the heartbeat returns
 `{ success: true, status: 'task.skipped', reason: :in_flight }`.
@@ -57,19 +57,26 @@ and any one-cycle override intact.
 
 ### Following a heartbeat
 
-At debug level, Tick reports phase starts, durations, missing prerequisites, worker
-pickup delay and discarded work after a host change. Routine empty ticks stay quiet.
+At debug level, every executed tick reports its schedule, phase starts, durations,
+outcomes and missing prerequisites, including empty ticks. Tick also reports worker
+pickup delay and discarded work after a host change. Message blocks are evaluated
+only when debug logging is enabled.
 An `idle_transition` message identifies the due mode and whether a threshold,
 one-tick override or active dream made it due. The check leaves the mode and
 tick number unchanged. A restored clock reports its mode without its timestamps.
 An explicit `tick_status` query emits one debug entry with the mode, tick
 number and phase count. Signal times and phase results stay out of the entry.
-At info level, `action=submit` with `status=queued` records Dispatch acceptance.
+Recurring schedule summaries stay at debug. Info records timer lifecycle, mode changes,
+dream outcomes and accepted work. `action=submit` with `status=queued` records Dispatch acceptance.
 The runner reports task completion. A scoped review gets `action=acknowledge`
 with `status=completed` only after the host accepts the journal.
 Warnings identify refused handoffs, blocked Ingress,
 failed phases, rejected writes and exhausted budgets. Check `next_phase` and
 `skipped` to distinguish an overrun in the final phase from work left unvisited.
+Execution exceptions use the native `handle_exception` at error level and propagate
+with their original backtrace. Failures remain visible at warn or error even on an otherwise quiet timer.
+Use the framework's `logging.level` setting to select verbosity. Tick uses the
+native component logger; hosted clients retain their host's logger configuration.
 
 A host-returned error adds its code to the warning, such as
 `action=heartbeat status=failed reason=host_error error=contained`.
@@ -152,6 +159,26 @@ applies any intervening mode transition and checks current policy.
 
 ### Timer settings
 
+`extensions.tick` is the Legion Settings namespace for the timer, mode timeouts,
+dream backoffs, salience threshold, retained history and per-mode budgets below.
+GAIA hosts and standalone clients read the same Tick settings. Saved idle-clock
+timestamps are runtime state; they do not replace the configured policy.
+
+For example, this Legion Settings fragment changes cadence, deferred retry and the
+sentinel budget while preserving defaults for omitted keys:
+
+```json
+{
+  "extensions": {
+    "tick": {
+      "heartbeat_interval": 2,
+      "dream_retry_interval": 120,
+      "tick_budgets": { "sentinel": 0.25 }
+    }
+  }
+}
+```
+
 Intervals use seconds. The actor reads cadence and initial jitter at startup.
 Reload the host to apply changes to those settings. Move any custom GAIA heartbeat
 interval to `extensions.tick.heartbeat_interval`. The same timer serves both
@@ -159,7 +186,7 @@ running agents and standalone orchestration.
 
 | Setting | Default | Effect |
 | --- | ---: | --- |
-| `extensions.tick.enabled` | true | Allow Tick to start its timer unless Cortex owns scheduling. Each callback also checks this flag. |
+| `extensions.tick.enabled` | true | Allow Tick to start its timer. Each callback also checks this flag. |
 | `extensions.tick.heartbeat_interval` | 1 | Positive, finite cadence in seconds, including fractional values. |
 | `extensions.tick.jitter_enabled` | true | Allow a deterministic initial heartbeat delay. |
 | `extensions.tick.jitter_ratio` | 0.1 | Fraction of the interval used to bound the initial delay, from 0 to 1. |

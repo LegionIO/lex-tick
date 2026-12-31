@@ -16,11 +16,6 @@ module Legion
               log.debug { '[tick] action=timer status=skipped reason=disabled' }
               return
             end
-            if Legion::Extensions.const_defined?(:Cortex, false)
-              log.debug { '[tick] action=timer status=skipped reason=cortex' }
-              return
-            end
-
             @interval = Float(settings[:heartbeat_interval], exception: false)
             raise ArgumentError, 'tick.heartbeat_interval must be positive finite seconds' unless @interval&.finite? && @interval.positive?
 
