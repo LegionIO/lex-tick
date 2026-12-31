@@ -7,7 +7,7 @@ module Legion
     module Tick
       module Helpers
         module Timing
-          WINDOWS = %i[active_timeout sentinel_timeout dream_idle_threshold sentinel_to_dream_threshold dream_backoff_interval].freeze
+          WINDOWS = %i[active_timeout sentinel_timeout dream_idle_threshold sentinel_to_dream_threshold dream_backoff_interval dream_retry_interval].freeze
           IDLE_MODES = { 'dormant' => :dormant, 'sentinel' => :sentinel, 'full_active' => :full_active }.freeze
           IDLE_TIMES = %i[last_signal_at last_high_salience_at last_dream_completed_at last_dream_deferred_at].freeze
 
@@ -16,36 +16,133 @@ module Legion
           def idle_clock(**)
             return if is_a?(Module) || @mode_forced
 
-            state = tick_state
-            return unless state.last_signal_at && IDLE_MODES.value?(state.mode)
-
-            clock = { mode: state.mode.name }
-            IDLE_TIMES.each do |key|
-              time = state.public_send(key)
-              clock[key] = time && Legion::Extensions::Tick::Helpers::Timing.microseconds(time: time)
-            end
-            clock
+            tick_state.idle_clock
           end
 
           def restore_idle_clock(clock:, **)
             return { success: false, reason: :already_active } if is_a?(Module) || @mode_forced
 
-            tick_state.restore_idle_clock(clock: clock)
+            result = tick_state.restore_idle_clock(clock: clock)
+            if result[:success]
+              log.debug { "[tick] action=restore_idle_clock status=restored mode=#{tick_state.mode}" }
+            elsif result[:reason] == :invalid_clock
+              log.warn '[tick] action=restore_idle_clock status=rejected reason=invalid_clock'
+            end
+            result
+          end
+
+          # The host revalidates the scope and appends the journal entry.
+          # Keep the acknowledgment off the shared runner and job catalog.
+          def awaiting_dream?(tick_number:, **)
+            return false if is_a?(Module) || @mode_forced
+
+            tick_state.awaiting_dream?(tick_number: tick_number)
+          end
+
+          def acknowledge_dream!(tick_number:, **)
+            if is_a?(Module) || @mode_forced
+              log.debug { '[tick] action=acknowledge status=refused reason=stale_dream' }
+              return { success: false, reason: :stale_dream }
+            end
+
+            reason = :stale_dream
+            accepted = tick_state.acknowledge_dream!(tick_number: tick_number) do |at, previous|
+              next true unless block_given?
+
+              clock = idle_clock
+              next false unless awaiting_dream?(tick_number: tick_number)
+
+              reason = :journal_rejected
+              next false unless clock
+
+              timing = Legion::Extensions::Tick::Helpers::Timing
+              clock[:last_dream_completed_at] = timing.microseconds(time: at)
+              clock[:last_dream_deferred_at] = previous && timing.microseconds(time: previous)
+              yield clock.freeze
+            end
+            unless accepted
+              if reason == :journal_rejected
+                log.warn '[tick] action=acknowledge status=deferred reason=journal_rejected'
+              else
+                log.debug { '[tick] action=acknowledge status=refused reason=stale_dream' }
+              end
+              return { success: false, reason: reason }
+            end
+
+            log.info "[tick] action=acknowledge tick=#{tick_number} status=completed"
+            { success: true, status: :completed }
           end
 
           def self.microseconds(time:, **)
             (time.to_i * 1_000_000) + time.usec
           end
 
-          def self.valid_idle_clock?(clock:, **)
+          def self.valid_idle_clock?(clock:, now: Time.now.utc, **)
             return false unless clock.is_a?(Hash) && clock.size == IDLE_TIMES.size + 1
             return false unless clock.key?(:mode) && IDLE_MODES.key?(clock[:mode]) && IDLE_TIMES.all? { |key| clock.key?(key) }
             return false unless clock[:last_signal_at].is_a?(Integer)
 
-            now = microseconds(time: Time.now.utc)
-            return false unless clock.values_at(*IDLE_TIMES).compact.all? { |value| value.is_a?(Integer) && value.between?(0, now) }
+            latest = microseconds(time: now)
+            return false unless clock.values_at(*IDLE_TIMES).compact.all? { |value| value.is_a?(Integer) && value.between?(0, latest) }
 
             clock[:last_high_salience_at].nil? || clock[:last_high_salience_at] <= clock[:last_signal_at]
+          end
+
+          def self.dream_threshold(mode:, timing:, **)
+            mode == :sentinel ? timing[:sentinel_to_dream_threshold] : timing[:dream_idle_threshold]
+          end
+          private_class_method :dream_threshold
+
+          def self.idle_times(clock:, **)
+            clock.values_at(*IDLE_TIMES).map { |value| Time.at(0, value, :microsecond).utc if value }
+          end
+
+          # A deferred review already passed the idle threshold. A new signal
+          # starts a new idle window, and a later completion supersedes the retry.
+          def self.retry_pending?(signal:, completed:, deferred:, **)
+            deferred && (!signal || deferred >= signal) && (!completed || deferred > completed)
+          end
+          private_class_method :retry_pending?
+
+          def self.sentinel_expired?(mode:, idle:, timing:, **)
+            mode == :sentinel && idle >= timing[:sentinel_timeout]
+          end
+          private_class_method :sentinel_expired?
+
+          # A past eligibility timestamp cannot skip an outstanding transition.
+          # Inspect a saved clock without restoring it onto a live host.
+          def self.dream_transition_pending?(clock:, timing:, now: Time.now.utc, **)
+            return false unless valid_idle_clock?(clock: clock, now: now)
+
+            validate!(settings: timing)
+            mode = IDLE_MODES.fetch(clock[:mode])
+            idle = now - Time.at(0, clock[:last_signal_at], :microsecond)
+            mode == :full_active || sentinel_expired?(mode: mode, idle: idle, timing: timing)
+          end
+
+          # Earliest eligible instant under the current policy. A heartbeat
+          # still has to advance any outstanding active or sentinel transition.
+          def self.next_dream_at(clock:, timing:, now: Time.now.utc, **)
+            return unless valid_idle_clock?(clock: clock, now: now)
+
+            validate!(settings: timing)
+            return unless timing[:enabled] == true
+
+            mode = IDLE_MODES.fetch(clock[:mode])
+            signal, high, completed, deferred = idle_times(clock: clock)
+            eligible = mode == :full_active ? (high || signal) + timing[:active_timeout] : signal
+            eligible = [eligible, completed + timing[:dream_backoff_interval]].max if completed
+            pending = retry_pending?(signal: signal, completed: completed, deferred: deferred)
+            eligible = [eligible, deferred + timing[:dream_retry_interval]].max if pending
+
+            unless mode == :dormant
+              expires = signal + timing[:sentinel_timeout]
+              sentinel = [eligible, signal + dream_threshold(mode: :sentinel, timing: timing)].max
+              return sentinel if [now, sentinel].max < expires
+
+              eligible = [eligible, expires].max
+            end
+            pending ? eligible : [eligible, signal + dream_threshold(mode: :dormant, timing: timing)].max
           end
 
           def self.validate!(settings:, **)
@@ -78,14 +175,25 @@ module Legion
             return :sentinel if state.mode == :dormant && activity[:present]
 
             idle = state.seconds_since_signal
-            return :dormant if state.mode == :sentinel && idle >= timing[:sentinel_timeout]
+            return :dormant if sentinel_expired?(mode: state.mode, idle: idle, timing: timing)
 
-            threshold = state.mode == :sentinel ? timing[:sentinel_to_dream_threshold] : timing[:dream_idle_threshold]
-            backoff = timing[:dream_backoff_interval]
-            return state.mode if idle < threshold || state.seconds_since_dream_completed < backoff || state.seconds_since_dream_deferred < backoff
-
-            :dormant_active
+            dream_due?(state: state, timing: timing, idle: idle) ? :dormant_active : state.mode
           end
+
+          def self.dream_due?(state:, timing:, idle:, **)
+            threshold = dream_threshold(mode: state.mode, timing: timing)
+            completed_at, deferred_at = state.last_dream_receipts
+            now = Time.now.utc
+            pending = retry_pending?(signal: state.last_signal_at, completed: completed_at, deferred: deferred_at)
+            return false if idle < threshold && !(pending && state.last_signal_at && state.mode == :dormant)
+
+            completed_elapsed = completed_at ? now - completed_at : Float::INFINITY
+            return false if completed_elapsed < timing[:dream_backoff_interval]
+
+            deferred_elapsed = deferred_at ? now - deferred_at : Float::INFINITY
+            !pending || deferred_elapsed >= timing[:dream_retry_interval]
+          end
+          private_class_method :dream_due?
 
           def self.active_idle_time(state:, **)
             return state.seconds_since_high_salience if state.last_high_salience_at

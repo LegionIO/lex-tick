@@ -21,6 +21,7 @@ module Legion
           dream_idle_threshold:        1800,
           sentinel_to_dream_threshold: 600,
           dream_backoff_interval:      1800,
+          dream_retry_interval:        300,
           high_salience_threshold:     0.7,
           mode_history_limit:          50,
           tick_budgets:                TICK_BUDGET_CEILINGS.dup

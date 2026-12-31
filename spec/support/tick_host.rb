@@ -29,6 +29,7 @@ module Legion
 
     module Actors
       class Every
+        include Legion::Logging::Helper
         include Legion::Settings::Helper
 
         attr_reader :schedule
